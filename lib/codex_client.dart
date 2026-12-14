@@ -51,6 +51,97 @@ class CodexRpcException implements Exception {
   String toString() => message;
 }
 
+/// Первый IPv4-адрес из JSON-ответа DNS-over-HTTPS (Cloudflare/Google).
+String? pickIpv4FromDohJson(Map<String, dynamic> json) {
+  final answer = json['Answer'];
+  if (answer is! List) return null;
+  for (final entry in answer) {
+    if (entry is! Map) continue;
+    if (entry['type'] != 1) continue;
+    final data = entry['data']?.toString() ?? '';
+    final addr = InternetAddress.tryParse(data);
+    if (addr != null && addr.type == InternetAddressType.IPv4) return data;
+  }
+  return null;
+}
+
+Future<String?> _dohIpv4(Uri url, {bool acceptBadCert = false}) async {
+  final client = HttpClient();
+  if (acceptBadCert) {
+    client.badCertificateCallback = (cert, host, port) => true;
+  }
+  try {
+    final req =
+        await client.getUrl(url).timeout(const Duration(seconds: 10));
+    req.headers.set(HttpHeaders.acceptHeader, 'application/dns-json');
+    final resp =
+        await req.close().timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      await resp.drain<void>();
+      return null;
+    }
+    final body = await resp.transform(utf8.decoder).join();
+    final decoded = jsonDecode(body);
+    return decoded is Map
+        ? pickIpv4FromDohJson(Map<String, dynamic>.from(decoded))
+        : null;
+  } catch (_) {
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// Резолв A-записи через публичный DNS-over-HTTPS — в обход системного
+/// резолвера телефона, который для отдельных доменов может не отдавать IPv4.
+Future<String?> resolveHostViaDoh(String host) async {
+  final name = Uri.encodeQueryComponent(host);
+  final byCloudflare = await _dohIpv4(
+      Uri.parse('https://cloudflare-dns.com/dns-query?name=$name&type=A'));
+  if (byCloudflare != null) return byCloudflare;
+  final byGoogle = await _dohIpv4(
+      Uri.parse('https://dns.google/resolve?name=$name&type=A'));
+  if (byGoogle != null) return byGoogle;
+  // Прямой IP: публичные данные DNS, сертификат здесь не важен.
+  return _dohIpv4(Uri.parse('https://1.1.1.1/dns-query?name=$name&type=A'),
+      acceptBadCert: true);
+}
+
+/// Подключение с fallback: если системный DNS не дал адрес, резолвим домен
+/// через DoH и коннектимся на IP, сохраняя SNI/проверку сертификата домена.
+Future<WebSocket> _webSocketConnect(
+    String url, Map<String, String> headers) async {
+  SocketException? firstError;
+  try {
+    return await WebSocket.connect(url, headers: headers)
+        .timeout(const Duration(seconds: 20));
+  } on SocketException catch (e) {
+    firstError = e;
+  }
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      InternetAddress.tryParse(uri.host) != null) {
+    throw firstError!;
+  }
+  final ip = await resolveHostViaDoh(uri.host);
+  if (ip == null) throw firstError!;
+  final httpClient = HttpClient();
+  httpClient.connectionFactory = (reqUri, proxyHost, proxyPort) async {
+    final Socket socket = reqUri.scheme == 'https'
+        ? await SecureSocket.connect(ip, reqUri.port, host: reqUri.host)
+        : await Socket.connect(ip, reqUri.port);
+    return HttpClientConnection(socket, reqUri.host);
+  };
+  try {
+    return await WebSocket.connect(url,
+            headers: headers, customClient: httpClient)
+        .timeout(const Duration(seconds: 20));
+  } finally {
+    httpClient.close();
+  }
+}
+
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.
 class CodexClient {
   WebSocket? _ws;
@@ -73,10 +164,9 @@ class CodexClient {
 
   Future<void> connect(String url, String token) async {
     await close();
-    final ws = await WebSocket.connect(
-      url,
-      headers: <String, String>{'Authorization': 'Bearer $token'},
-    );
+    final ws = await _webSocketConnect(url, <String, String>{
+      'Authorization': 'Bearer $token',
+    });
     _ws = ws;
     ws.listen(
       (data) => _onData(data.toString()),

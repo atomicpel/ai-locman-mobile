@@ -32,4 +32,25 @@ void main() {
     });
     expect(req.describe(), 'ls -la');
   });
+
+  test('pickIpv4FromDohJson extracts first A record', () {
+    expect(
+      pickIpv4FromDohJson(<String, dynamic>{
+        'Answer': <dynamic>[
+          <String, dynamic>{'type': 1, 'data': '203.0.113.10'},
+          <String, dynamic>{'type': 28, 'data': '2001:db8::1'},
+        ],
+      }),
+      '203.0.113.10',
+    );
+    expect(pickIpv4FromDohJson(<String, dynamic>{}), isNull);
+    expect(
+      pickIpv4FromDohJson(<String, dynamic>{
+        'Answer': <dynamic>[
+          <String, dynamic>{'type': 28, 'data': '2001:db8::1'},
+        ],
+      }),
+      isNull,
+    );
+  });
 }
