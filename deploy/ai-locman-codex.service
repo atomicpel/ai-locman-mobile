@@ -1,0 +1,14 @@
+[Unit]
+Description=AI Лоцман: codex app-server (WebSocket, localhost only)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/ai-locman-mobile
+ExecStart=/root/.local/bin/codex app-server --listen ws://127.0.0.1:4577 --ws-auth capability-token --ws-token-file /root/ai-locman-mobile/run/ws.token
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

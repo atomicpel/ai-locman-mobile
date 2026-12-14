@@ -1,0 +1,7 @@
+.dart_tool/
+.packages
+build/
+run/
+*.iml
+.idea/
+pubspec.lock

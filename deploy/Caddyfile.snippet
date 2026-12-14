@@ -1,0 +1,11 @@
+# Добавить в /etc/caddy/Caddyfile на сервере, затем: systemctl reload caddy
+# Домен должен указывать на этот сервер (как остальные *.example.com).
+
+chat.example.com {
+	reverse_proxy 127.0.0.1:4577 {
+		header_up -Origin
+		header_up -X-Forwarded-For
+		header_up -X-Real-IP
+		header_up -X-Forwarded-Proto
+	}
+}
