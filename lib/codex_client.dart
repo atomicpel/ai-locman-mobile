@@ -143,8 +143,8 @@ String? parseDnsAAnswers(List<int> data, int queryId) {
       offset = skipName(offset);
       if (offset + 12 > data.length) return null;
       final type = (data[offset] << 8) | data[offset + 1];
-      final rdLen = (data[offset + 10] << 8) | data[offset + 11];
-      offset += 12;
+      final rdLen = (data[offset + 8] << 8) | data[offset + 9];
+      offset += 10;
       if (type == 1 && rdLen == 4 && offset + 4 <= data.length) {
         return '${data[offset]}.${data[offset + 1]}'
             '.${data[offset + 2]}.${data[offset + 3]}';
