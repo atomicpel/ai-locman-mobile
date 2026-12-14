@@ -64,4 +64,24 @@ void main() {
     ];
     expect(unmasked, 'hi'.codeUnits);
   });
+
+  test('parseDnsAAnswers reads A record with compression pointer', () {
+    final packet = <int>[
+      0x12, 0x34, // id
+      0x81, 0x80, // flags
+      0x00, 0x01, // QDCOUNT
+      0x00, 0x01, // ANCOUNT
+      0x00, 0x00, 0x00, 0x00,
+      7, ...'example'.codeUnits, 3, ...'com'.codeUnits, 0,
+      0x00, 0x01, 0x00, 0x01, // QTYPE/QCLASS
+      0xc0, 0x0c, // answer name pointer
+      0x00, 0x01, 0x00, 0x01, // TYPE A, CLASS IN
+      0x00, 0x00, 0x01, 0x2c, // TTL
+      0x00, 0x04, // RDLENGTH
+      203, 0, 113, 7,
+    ];
+    expect(parseDnsAAnswers(packet, 0x1234), '203.0.113.7');
+    expect(parseDnsAAnswers(packet, 0x9999), isNull);
+    expect(parseDnsAAnswers(<int>[1, 2, 3], 0x1234), isNull);
+  });
 }

@@ -104,8 +104,113 @@ Future<String?> resolveHostViaDoh(String host) async {
       Uri.parse('https://dns.google/resolve?name=$name&type=A'));
   if (byGoogle != null) return byGoogle;
   // Прямой IP: публичные данные DNS, сертификат здесь не важен.
-  return _dohIpv4(Uri.parse('https://1.1.1.1/dns-query?name=$name&type=A'),
-      acceptBadCert: true);
+  final byCloudflareIp =
+      await _dohIpv4(Uri.parse('https://1.1.1.1/dns-query?name=$name&type=A'),
+          acceptBadCert: true);
+  if (byCloudflareIp != null) return byCloudflareIp;
+  final byGoogleIp =
+      await _dohIpv4(Uri.parse('https://8.8.8.8/resolve?name=$name&type=A'),
+          acceptBadCert: true);
+  if (byGoogleIp != null) return byGoogleIp;
+  // Последний рубеж: классический UDP-DNS запрос на публичные резолверы.
+  return _resolveViaUdpDns(host);
+}
+
+/// Разбор A-записей из DNS-ответа. Возвращает первый IPv4 или null.
+String? parseDnsAAnswers(List<int> data, int queryId) {
+  try {
+    if (data.length < 12) return null;
+    final id = (data[0] << 8) | data[1];
+    if (id != queryId) return null;
+    final qdCount = (data[4] << 8) | data[5];
+    final anCount = (data[6] << 8) | data[7];
+    var offset = 12;
+    int skipName(int start) {
+      var i = start;
+      while (i < data.length) {
+        final len = data[i];
+        if (len == 0) return i + 1;
+        if (len & 0xc0 == 0xc0) return i + 2;
+        i += len + 1;
+      }
+      return data.length;
+    }
+
+    for (var q = 0; q < qdCount; q++) {
+      offset = skipName(offset) + 4;
+    }
+    for (var a = 0; a < anCount; a++) {
+      offset = skipName(offset);
+      if (offset + 12 > data.length) return null;
+      final type = (data[offset] << 8) | data[offset + 1];
+      final rdLen = (data[offset + 10] << 8) | data[offset + 11];
+      offset += 12;
+      if (type == 1 && rdLen == 4 && offset + 4 <= data.length) {
+        return '${data[offset]}.${data[offset + 1]}'
+            '.${data[offset + 2]}.${data[offset + 3]}';
+      }
+      offset += rdLen;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String?> _udpDnsQuery(String server, String host) async {
+  final socket =
+      await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0)
+          .timeout(const Duration(seconds: 5));
+  final completer = Completer<String?>();
+  Timer? timer;
+  try {
+    final id = math.Random.secure().nextInt(65536);
+    final packet = <int>[
+      (id >> 8) & 0xff,
+      id & 0xff,
+      0x01, 0x00, // RD
+      0x00, 0x01, // QDCOUNT
+      0x00, 0x00,
+      0x00, 0x00,
+      0x00, 0x00,
+    ];
+    for (final label in host.split('.')) {
+      final bytes = utf8.encode(label);
+      packet.add(bytes.length);
+      packet.addAll(bytes);
+    }
+    packet.addAll(const <int>[0x00, 0x00, 0x01, 0x00, 0x01]);
+    final sub = socket.listen((event) {
+      if (event == RawSocketEvent.read) {
+        final datagram = socket.receive();
+        if (datagram != null && !completer.isCompleted) {
+          completer.complete(parseDnsAAnswers(datagram.data, id));
+        }
+      }
+    });
+    timer = Timer(const Duration(seconds: 4), () {
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    socket.send(packet, InternetAddress(server), 53);
+    final result = await completer.future;
+    await sub.cancel();
+    return result;
+  } finally {
+    timer?.cancel();
+    socket.close();
+  }
+}
+
+Future<String?> _resolveViaUdpDns(String host) async {
+  for (final server in const <String>['1.1.1.1', '8.8.8.8', '9.9.9.9']) {
+    try {
+      final ip = await _udpDnsQuery(server, host);
+      if (ip != null) return ip;
+    } catch (_) {
+      // Пробуем следующий резолвер.
+    }
+  }
+  return null;
 }
 
 /// Маскированный клиентский кадр WebSocket (RFC 6455).
@@ -369,18 +474,31 @@ Future<WsTransport> _webSocketConnect(
   }
   final ip = await resolveHostViaDoh(uri.host);
   if (ip == null) {
-    throw firstError ?? const SocketException('Не удалось подключиться');
+    throw SocketException(
+        'Системный DNS не нашёл адрес для ${uri.host}, '
+        'DNS-over-HTTPS и UDP-DNS (1.1.1.1/8.8.8.8/9.9.9.9) '
+        'тоже не ответили',
+        uri.host,
+        uri.port);
   }
   final path = '${uri.path.isEmpty ? '/' : uri.path}'
       '${uri.hasQuery ? '?${uri.query}' : ''}';
-  return _ManualWsTransport.connect(
-    ip: ip,
-    port: uri.port,
-    host: uri.host,
-    path: path,
-    headers: headers,
-    secure: uri.scheme == 'wss',
-  );
+  try {
+    return await _ManualWsTransport.connect(
+      ip: ip,
+      port: uri.port,
+      host: uri.host,
+      path: path,
+      headers: headers,
+      secure: uri.scheme == 'wss',
+    );
+  } catch (e) {
+    throw SocketException(
+        'DNS-fallback сработал (адрес получен), но прямое подключение '
+        'по IP не удалось: $e',
+        ip,
+        uri.port);
+  }
 }
 
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.
