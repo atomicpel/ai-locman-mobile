@@ -473,32 +473,59 @@ Future<WsTransport> _webSocketConnect(
     final err = firstError;
     throw err ?? const SocketException('Не удалось подключиться');
   }
+  final path = '${uri.path.isEmpty ? '/' : uri.path}'
+      '${uri.hasQuery ? '?${uri.query}' : ''}';
+
+  Future<WsTransport> manual(String ip) => _ManualWsTransport.connect(
+        ip: ip,
+        port: uri.port,
+        host: uri.host,
+        path: path,
+        headers: headers,
+        secure: uri.scheme == 'wss',
+      );
+
+  final errors = <String>[];
+  // Этап 1: IP, вшитый при сборке. Не требует от телефона никакого DNS.
+  if (isUsableBakedIp(_bakedServerIp)) {
+    try {
+      return await manual(_bakedServerIp);
+    } catch (e) {
+      errors.add('вшитый IP: $e');
+    }
+  }
+  // Этап 2: резолв через DoH/UDP-DNS.
   final ip = await resolveHostViaDoh(uri.host);
-  if (ip == null) {
+  if (ip != null && ip != _bakedServerIp) {
+    try {
+      return await manual(ip);
+    } catch (e) {
+      errors.add('IP по DNS: $e');
+    }
+  }
+  if (errors.isEmpty) {
     throw SocketException(
         'Системный DNS не нашёл адрес для ${uri.host}, '
         'DNS-over-HTTPS и UDP-DNS (1.1.1.1/8.8.8.8/9.9.9.9) '
         'тоже не ответили');
   }
-  final path = '${uri.path.isEmpty ? '/' : uri.path}'
-      '${uri.hasQuery ? '?${uri.query}' : ''}';
-  try {
-    return await _ManualWsTransport.connect(
-      ip: ip,
-      port: uri.port,
-      host: uri.host,
-      path: path,
-      headers: headers,
-      secure: uri.scheme == 'wss',
-    );
-  } catch (e) {
-    throw SocketException(
-        'DNS-fallback сработал (адрес получен), но прямое подключение '
-        'по IP не удалось: $e');
-  }
+  throw SocketException(
+      'Не удалось подключиться ни по вшитому адресу, '
+      'ни по адресу из DNS: ${errors.join('; ')}');
 }
 
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.
+/// IP сервера, вшитый при сборке (GitHub secret → --dart-define).
+/// Это последний рубеж, когда на телефоне не работает никакой DNS:
+/// ни системный, ни DoH, ни UDP. В исходниках адреса нет.
+const _bakedServerIp = String.fromEnvironment('SERVER_IP');
+
+bool isUsableBakedIp(String value) {
+  if (value.isEmpty) return false;
+  final addr = InternetAddress.tryParse(value);
+  return addr != null && addr.type == InternetAddressType.IPv4;
+}
+
 class CodexClient {
   WsTransport? _ws;
   int _nextId = 0;

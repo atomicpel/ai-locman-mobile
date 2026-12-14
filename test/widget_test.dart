@@ -84,4 +84,11 @@ void main() {
     expect(parseDnsAAnswers(packet, 0x9999), isNull);
     expect(parseDnsAAnswers(<int>[1, 2, 3], 0x1234), isNull);
   });
+
+  test('isUsableBakedIp accepts only IPv4 literals', () {
+    expect(isUsableBakedIp('203.0.113.7'), isTrue);
+    expect(isUsableBakedIp(''), isFalse);
+    expect(isUsableBakedIp('not-an-ip'), isFalse);
+    expect(isUsableBakedIp('2001:db8::1'), isFalse);
+  });
 }

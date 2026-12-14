@@ -70,9 +70,11 @@ jobs:
           flutter test 2>&1 | tee report/tests.txt
 
       - name: Сборка APK
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
         run: |
           set -o pipefail
-          flutter build apk --release --target-platform android-arm64 2>&1 | tee report/build.txt
+          flutter build apk --release --target-platform android-arm64 --dart-define=SERVER_IP="$SERVER_IP" 2>&1 | tee report/build.txt
 
       - name: Проверка APK
         run: |
