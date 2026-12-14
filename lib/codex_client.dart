@@ -456,6 +456,15 @@ class _ManualWsTransport implements WsTransport {
 
 /// Подключение с fallback: если системный DNS не дал адрес, резолвим домен
 /// через DoH и коннектимся на IP, сохраняя SNI/проверку сертификата домена.
+/// Порт для ws/wss URL. Uri.port для схемы без явного порта и так даёт
+/// значение по умолчанию, но не надеемся на это: 0 у Socket.connect —
+/// заведомо битый адрес.
+int wsPort(Uri uri) {
+  final p = uri.port;
+  if (p > 0) return p;
+  return uri.scheme == 'wss' ? 443 : 80;
+}
+
 Future<WsTransport> _webSocketConnect(
     String url, Map<String, String> headers) async {
   SocketException? firstError;
@@ -478,7 +487,7 @@ Future<WsTransport> _webSocketConnect(
 
   Future<WsTransport> manual(String ip) => _ManualWsTransport.connect(
         ip: ip,
-        port: uri.port,
+        port: wsPort(uri),
         host: uri.host,
         path: path,
         headers: headers,
@@ -511,7 +520,8 @@ Future<WsTransport> _webSocketConnect(
   }
   throw SocketException(
       'Не удалось подключиться ни по вшитому адресу, '
-      'ни по адресу из DNS: ${errors.join('; ')}');
+      'ни по адресу из DNS (порт ${wsPort(uri)}): ${errors.join('; ')}; '
+      'первая попытка: $firstError');
 }
 
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.

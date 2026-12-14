@@ -59,6 +59,26 @@ jobs:
           done
           ls android/app/src/main/res/mipmap-mdpi/
 
+      # Без INTERNET в main-манифесте release APK не имеет права на сокеты:
+      # любой connect() падает с SocketException errno=1 (Operation not
+      # permitted). У шаблона flutter create разрешение есть только в
+      # debug/profile манифестах, поэтому добавляем явно и проверяем.
+      - name: INTERNET permission для release
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          xml = p.read_text()
+          perm = '<uses-permission android:name="android.permission.INTERNET"/>'
+          if "android.permission.INTERNET" not in xml:
+              assert "<application" in xml, "нет <application> в манифесте"
+              xml = xml.replace("<application", perm + "\n    <application", 1)
+              p.write_text(xml)
+          print(p.read_text())
+          PY
+          grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml \
+            || { echo "INTERNET permission пропала из манифеста"; exit 1; }
+
       - name: Анализ кода
         run: |
           set -o pipefail
@@ -81,6 +101,10 @@ jobs:
           APK=build/app/outputs/flutter-apk/app-release.apk
           ls -la "$APK"
           unzip -l "$APK" | head -30
+          unzip -p "$APK" AndroidManifest.xml | strings -e l - | grep -q \
+            'android.permission.INTERNET' \
+            || { echo "В собранном APK нет INTERNET permission"; exit 1; }
+          echo "INTERNET permission в APK: ok"
 
       - name: Артефакт APK
         uses: actions/upload-artifact@v4

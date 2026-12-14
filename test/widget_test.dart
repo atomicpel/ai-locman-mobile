@@ -91,4 +91,11 @@ void main() {
     expect(isUsableBakedIp('not-an-ip'), isFalse);
     expect(isUsableBakedIp('2001:db8::1'), isFalse);
   });
+
+  test('wsPort defaults and explicit port', () {
+    expect(wsPort(Uri.parse('wss://chat.example.com')), 443);
+    expect(wsPort(Uri.parse('ws://chat.example.com')), 80);
+    expect(wsPort(Uri.parse('wss://chat.example.com:8443')), 8443);
+    expect(wsPort(Uri.parse('wss://chat.example.com:0')), 443);
+  });
 }
