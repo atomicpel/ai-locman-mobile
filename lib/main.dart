@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -65,23 +66,54 @@ class AiLocmanApp extends StatelessWidget {
   }
 }
 
-/// Звезда Claude (коралловый «✳»).
+/// Звезда в стиле Claude: коралловый всполох из округлых лепестков.
 class ClaudeStar extends StatelessWidget {
   final double size;
   const ClaudeStar({super.key, this.size = 40});
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      '✳',
-      style: TextStyle(
-        fontFamily: _serif,
-        fontSize: size,
-        height: 1,
-        color: _coral,
-      ),
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _ClaudeStarPainter()),
     );
   }
+}
+
+class _ClaudeStarPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final paint = Paint()..color = _coral;
+    final petalWidth = size.width * 0.16;
+    final petalLength = size.width * 0.50;
+    final innerRadius = size.width * 0.07;
+    for (var i = 0; i < 8; i++) {
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(i * math.pi / 4 + math.pi / 8);
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(-petalWidth / 2, -petalLength, petalWidth,
+            petalLength - innerRadius),
+        Radius.circular(petalWidth / 2),
+      );
+      canvas.drawRRect(rect, paint);
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Приветствие по времени суток, как на домашнем экране Claude.
+String greetingByTime() {
+  final hour = DateTime.now().hour;
+  if (hour < 5) return 'Доброй ночи, Павел';
+  if (hour < 12) return 'Доброе утро, Павел';
+  if (hour < 18) return 'Добрый день, Павел';
+  return 'Добрый вечер, Павел';
 }
 
 /// Пилюля с названием модели/сессии по центру шапки (как в Claude).
@@ -101,9 +133,7 @@ class TitlePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('✳',
-              style: TextStyle(
-                  fontFamily: _serif, fontSize: 13, color: _coral)),
+          const ClaudeStar(size: 16),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
@@ -580,10 +610,10 @@ class _HomePageState extends State<HomePage> {
         children: [
           const Center(child: ClaudeStar(size: 48)),
           const SizedBox(height: 20),
-          const Text(
-            'Привет, Павел',
+          Text(
+            greetingByTime(),
             textAlign: TextAlign.center,
-            style: TextStyle(
+            style: const TextStyle(
               fontFamily: _serif,
               fontSize: 32,
               color: _ink,

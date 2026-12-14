@@ -52,6 +52,13 @@ jobs:
           cp .stash/widget_test.dart test/widget_test.dart 2>/dev/null || true
           rm -rf .stash
 
+      - name: Иконка приложения
+        run: |
+          for f in android/app/src/main/res/mipmap-*/ic_launcher*.png; do
+            cp assets/icon/icon.png "$f"
+          done
+          ls android/app/src/main/res/mipmap-mdpi/
+
       - name: Анализ кода
         run: |
           set -o pipefail

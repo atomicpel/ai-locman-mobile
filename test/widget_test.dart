@@ -53,4 +53,15 @@ void main() {
       isNull,
     );
   });
+
+  test('encodeWsFrame masks payload and sets fin+opcode', () {
+    final frame = encodeWsFrame(1, 'hi'.codeUnits, <int>[1, 2, 3, 4]);
+    expect(frame[0], 0x81);
+    expect(frame[1], 0x80 | 2);
+    expect(frame.sublist(2, 6), <int>[1, 2, 3, 4]);
+    final unmasked = <int>[
+      for (var i = 0; i < 2; i++) frame[6 + i] ^ frame[2 + (i % 4)],
+    ];
+    expect(unmasked, 'hi'.codeUnits);
+  });
 }

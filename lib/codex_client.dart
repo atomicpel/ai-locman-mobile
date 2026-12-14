@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 /// Классификация входящего JSON-RPC-сообщения app-server.
 enum RpcKind { response, notification, serverRequest }
@@ -107,14 +108,256 @@ Future<String?> resolveHostViaDoh(String host) async {
       acceptBadCert: true);
 }
 
+/// Маскированный клиентский кадр WebSocket (RFC 6455).
+List<int> encodeWsFrame(int opcode, List<int> payload, List<int> maskKey) {
+  final out = <int>[0x80 | opcode];
+  final len = payload.length;
+  if (len < 126) {
+    out.add(0x80 | len);
+  } else if (len <= 0xffff) {
+    out.add(0x80 | 126);
+    out.add((len >> 8) & 0xff);
+    out.add(len & 0xff);
+  } else {
+    out.add(0x80 | 127);
+    for (var shift = 56; shift >= 0; shift -= 8) {
+      out.add((len >> shift) & 0xff);
+    }
+  }
+  out.addAll(maskKey);
+  for (var i = 0; i < payload.length; i++) {
+    out.add(payload[i] ^ maskKey[i % 4]);
+  }
+  return out;
+}
+
+/// Транспорт текстовых сообщений поверх WebSocket.
+abstract class WsTransport {
+  Stream<String> get stream;
+  void add(String data);
+  Future<void> close();
+}
+
+class _SocketWebSocketTransport implements WsTransport {
+  final WebSocket _ws;
+  _SocketWebSocketTransport(this._ws);
+  @override
+  Stream<String> get stream => _ws.map((d) => d.toString());
+  @override
+  void add(String data) => _ws.add(data);
+  @override
+  Future<void> close() => _ws.close();
+}
+
+/// Ручной WebSocket поверх уже установленного сокета: нужен fallback-режиму,
+/// где TCP/TLS идут на IP, а SNI и Host остаются доменом.
+class _ManualWsTransport implements WsTransport {
+  final Socket _socket;
+  final _controller = StreamController<String>.broadcast();
+  StreamSubscription<List<int>>? _sub;
+  final _buf = <int>[];
+  final _fragment = <int>[];
+  var _handshaked = false;
+  var _closed = false;
+  Completer<void>? _handshakeCompleter;
+
+  _ManualWsTransport(this._socket);
+
+  static Future<_ManualWsTransport> connect({
+    required String ip,
+    required int port,
+    required String host,
+    required String path,
+    required Map<String, String> headers,
+    required bool secure,
+  }) async {
+    const timeout = Duration(seconds: 20);
+    Socket socket;
+    if (secure) {
+      final raw = await Socket.connect(ip, port).timeout(timeout);
+      socket = await SecureSocket.secure(raw,
+              host: host, supportedProtocols: const <String>['http/1.1'])
+          .timeout(timeout);
+    } else {
+      socket = await Socket.connect(ip, port).timeout(timeout);
+    }
+    final transport = _ManualWsTransport(socket);
+    transport._handshakeCompleter = Completer<void>();
+    transport._sub = socket.listen(
+      transport._onBytes,
+      onError: (_) => transport._onSocketClosed(),
+      onDone: transport._onSocketClosed,
+    );
+    final keyBytes =
+        List<int>.generate(16, (_) => math.Random.secure().nextInt(256));
+    final hostHeader =
+        (port == 80 || port == 443) ? host : '$host:$port';
+    final lines = <String>[
+      'GET $path HTTP/1.1',
+      'Host: $hostHeader',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      'Sec-WebSocket-Key: ${base64Encode(keyBytes)}',
+      'Sec-WebSocket-Version: 13',
+      for (final e in headers.entries) '${e.key}: ${e.value}',
+      '',
+      '',
+    ];
+    socket.add(ascii.encode(lines.join('\r\n')));
+    await transport._handshakeCompleter!.future.timeout(timeout);
+    return transport;
+  }
+
+  @override
+  Stream<String> get stream => _controller.stream;
+
+  @override
+  void add(String data) {
+    if (_closed) return;
+    try {
+      _sendFrame(0x1, utf8.encode(data));
+    } catch (_) {
+      _onSocketClosed();
+    }
+  }
+
+  void _sendFrame(int opcode, List<int> payload) {
+    final mask =
+        List<int>.generate(4, (_) => math.Random.secure().nextInt(256));
+    _socket.add(encodeWsFrame(opcode, payload, mask));
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      _sendFrame(0x8, const <int>[]);
+    } catch (_) {}
+    await _sub?.cancel();
+    _socket.destroy();
+    if (!_controller.isClosed) await _controller.close();
+  }
+
+  void _onSocketClosed() {
+    final completer = _handshakeCompleter;
+    if (!_closed && completer != null && !completer.isCompleted) {
+      completer.completeError(
+          const SocketException('Соединение закрыто до WebSocket handshake'));
+    }
+    _closed = true;
+    if (!_controller.isClosed) _controller.close();
+  }
+
+  int _findHeaderEnd() {
+    for (var i = 0; i + 3 < _buf.length; i++) {
+      if (_buf[i] == 0x0d &&
+          _buf[i + 1] == 0x0a &&
+          _buf[i + 2] == 0x0d &&
+          _buf[i + 3] == 0x0a) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  void _onBytes(List<int> chunk) {
+    _buf.addAll(chunk);
+    if (!_handshaked) {
+      final headerEnd = _findHeaderEnd();
+      if (headerEnd < 0) return;
+      final headerText = ascii.decode(_buf.sublist(0, headerEnd));
+      _buf.removeRange(0, headerEnd + 4);
+      _handshaked = true;
+      final completer = _handshakeCompleter;
+      if (!headerText.startsWith('HTTP/1.1 101') &&
+          !headerText.startsWith('HTTP/1.0 101')) {
+        final firstLine = headerText.split('\r\n').first;
+        _socket.destroy();
+        if (completer != null && !completer.isCompleted) {
+          completer.completeError(
+              SocketException('WebSocket handshake отклонён: $firstLine'));
+        }
+        return;
+      }
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+    while (_tryParseFrame()) {}
+  }
+
+  bool _tryParseFrame() {
+    if (_buf.length < 2) return false;
+    final fin = _buf[0] & 0x80 != 0;
+    final opcode = _buf[0] & 0x0f;
+    final masked = _buf[1] & 0x80 != 0;
+    var len = _buf[1] & 0x7f;
+    var offset = 2;
+    if (len == 126) {
+      if (_buf.length < 4) return false;
+      len = (_buf[2] << 8) | _buf[3];
+      offset = 4;
+    } else if (len == 127) {
+      if (_buf.length < 10) return false;
+      len = 0;
+      for (var i = 0; i < 8; i++) {
+        len = (len << 8) | _buf[2 + i];
+      }
+      offset = 10;
+    }
+    List<int>? mask;
+    if (masked) {
+      if (_buf.length < offset + 4) return false;
+      mask = _buf.sublist(offset, offset + 4);
+      offset += 4;
+    }
+    if (_buf.length < offset + len) return false;
+    final payload = _buf.sublist(offset, offset + len);
+    _buf.removeRange(0, offset + len);
+    if (mask != null) {
+      for (var i = 0; i < payload.length; i++) {
+        payload[i] ^= mask[i % 4];
+      }
+    }
+    switch (opcode) {
+      case 0x8:
+        _socket.destroy();
+        _onSocketClosed();
+        break;
+      case 0x9:
+        try {
+          _sendFrame(0xA, payload);
+        } catch (_) {
+          _onSocketClosed();
+        }
+        break;
+      case 0x1:
+      case 0x2:
+      case 0x0:
+        _fragment.addAll(payload);
+        if (fin) {
+          final text = utf8.decode(_fragment, allowMalformed: true);
+          _fragment.clear();
+          if (!_controller.isClosed) _controller.add(text);
+        }
+        break;
+      default:
+        break;
+    }
+    return true;
+  }
+}
+
 /// Подключение с fallback: если системный DNS не дал адрес, резолвим домен
 /// через DoH и коннектимся на IP, сохраняя SNI/проверку сертификата домена.
-Future<WebSocket> _webSocketConnect(
+Future<WsTransport> _webSocketConnect(
     String url, Map<String, String> headers) async {
   SocketException? firstError;
   try {
-    return await WebSocket.connect(url, headers: headers)
+    final ws = await WebSocket.connect(url, headers: headers)
         .timeout(const Duration(seconds: 20));
+    return _SocketWebSocketTransport(ws);
   } on SocketException catch (e) {
     firstError = e;
   }
@@ -122,29 +365,27 @@ Future<WebSocket> _webSocketConnect(
   if (uri == null ||
       uri.host.isEmpty ||
       InternetAddress.tryParse(uri.host) != null) {
-    throw firstError!;
+    throw firstError ?? const SocketException('Не удалось подключиться');
   }
   final ip = await resolveHostViaDoh(uri.host);
-  if (ip == null) throw firstError!;
-  final httpClient = HttpClient();
-  httpClient.connectionFactory = (reqUri, proxyHost, proxyPort) async {
-    final Socket socket = reqUri.scheme == 'https'
-        ? await SecureSocket.connect(ip, reqUri.port, host: reqUri.host)
-        : await Socket.connect(ip, reqUri.port);
-    return HttpClientConnection(socket, reqUri.host);
-  };
-  try {
-    return await WebSocket.connect(url,
-            headers: headers, customClient: httpClient)
-        .timeout(const Duration(seconds: 20));
-  } finally {
-    httpClient.close();
+  if (ip == null) {
+    throw firstError ?? const SocketException('Не удалось подключиться');
   }
+  final path = '${uri.path.isEmpty ? '/' : uri.path}'
+      '${uri.hasQuery ? '?${uri.query}' : ''}';
+  return _ManualWsTransport.connect(
+    ip: ip,
+    port: uri.port,
+    host: uri.host,
+    path: path,
+    headers: headers,
+    secure: uri.scheme == 'wss',
+  );
 }
 
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.
 class CodexClient {
-  WebSocket? _ws;
+  WsTransport? _ws;
   int _nextId = 0;
   final _pending = <Object, Completer<Map<String, dynamic>>>{};
   final _notif = StreamController<Map<String, dynamic>>.broadcast();
@@ -168,8 +409,8 @@ class CodexClient {
       'Authorization': 'Bearer $token',
     });
     _ws = ws;
-    ws.listen(
-      (data) => _onData(data.toString()),
+    ws.stream.listen(
+      (data) => _onData(data),
       onError: (_) => _onClosed(),
       onDone: _onClosed,
     );
