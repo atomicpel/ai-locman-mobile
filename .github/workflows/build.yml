@@ -101,9 +101,14 @@ jobs:
           APK=build/app/outputs/flutter-apk/app-release.apk
           ls -la "$APK"
           unzip -l "$APK" | head -30
-          unzip -p "$APK" AndroidManifest.xml | strings -e l - | grep -q \
-            'android.permission.INTERNET' \
-            || { echo "В собранном APK нет INTERNET permission"; exit 1; }
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("build/app/outputs/flutter-apk/app-release.apk") as z:
+              data = z.read("AndroidManifest.xml")
+          needle = "android.permission.INTERNET".encode("utf-16le")
+          assert needle in data, "В собранном APK нет INTERNET permission"
+          print("INTERNET permission в бинарном манифесте APK: ok")
+          PY
           echo "INTERNET permission в APK: ok"
 
       - name: Артефакт APK
