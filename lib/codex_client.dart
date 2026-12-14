@@ -470,16 +470,15 @@ Future<WsTransport> _webSocketConnect(
   if (uri == null ||
       uri.host.isEmpty ||
       InternetAddress.tryParse(uri.host) != null) {
-    throw firstError ?? const SocketException('Не удалось подключиться');
+    final err = firstError;
+    throw err ?? const SocketException('Не удалось подключиться');
   }
   final ip = await resolveHostViaDoh(uri.host);
   if (ip == null) {
     throw SocketException(
         'Системный DNS не нашёл адрес для ${uri.host}, '
         'DNS-over-HTTPS и UDP-DNS (1.1.1.1/8.8.8.8/9.9.9.9) '
-        'тоже не ответили',
-        uri.host,
-        uri.port);
+        'тоже не ответили');
   }
   final path = '${uri.path.isEmpty ? '/' : uri.path}'
       '${uri.hasQuery ? '?${uri.query}' : ''}';
@@ -495,9 +494,7 @@ Future<WsTransport> _webSocketConnect(
   } catch (e) {
     throw SocketException(
         'DNS-fallback сработал (адрес получен), но прямое подключение '
-        'по IP не удалось: $e',
-        ip,
-        uri.port);
+        'по IP не удалось: $e');
   }
 }
 
