@@ -439,7 +439,7 @@ class _HomePageState extends State<HomePage> {
                     color: _coral,
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(Icons.edit_square_outlined,
+                  child: const Icon(Icons.edit_outlined,
                       size: 16, color: _white),
                 ),
                 title: const Text('Новый чат',
@@ -569,7 +569,7 @@ class _HomePageState extends State<HomePage> {
         title: const TitlePill('Codex'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.edit_square_outlined, color: _ink),
+            icon: const Icon(Icons.edit_outlined, color: _ink),
             onPressed: _newChat,
             tooltip: 'Новый чат',
           ),
@@ -601,7 +601,7 @@ class _HomePageState extends State<HomePage> {
             spacing: 10,
             runSpacing: 10,
             children: [
-              _suggestion(Icons.edit_square_outlined, 'Новый чат', _newChat),
+              _suggestion(Icons.edit_outlined, 'Новый чат', _newChat),
               _suggestion(Icons.folder_open_outlined, widget.cwd, () {
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                     content: Text('Рабочая папка: ${widget.cwd}')));
