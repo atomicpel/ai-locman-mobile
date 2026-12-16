@@ -475,10 +475,14 @@ Future<WsTransport> _webSocketConnect(
   } on SocketException catch (e) {
     firstError = e;
   }
-  final uri = Uri.tryParse(url);
-  if (uri == null ||
-      uri.host.isEmpty ||
-      InternetAddress.tryParse(uri.host) != null) {
+  final Uri uri;
+  try {
+    uri = Uri.parse(url);
+  } catch (_) {
+    final err = firstError;
+    throw err ?? const SocketException('Не удалось подключиться');
+  }
+  if (uri.host.isEmpty) {
     final err = firstError;
     throw err ?? const SocketException('Не удалось подключиться');
   }
