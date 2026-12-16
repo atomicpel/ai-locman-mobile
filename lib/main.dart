@@ -676,8 +676,6 @@ class _ChatPageState extends State<ChatPage> {
   final _scroll = ScrollController();
   final _entries = <_Entry>[];
   final _byItem = <String, _Entry>{};
-  StreamSubscription<Map<String, dynamic>>? _sub;
-  StreamSubscription<ApprovalRequest>? _approvalSub;
   bool _turnActive = false;
   bool _hasText = false;
   String? _turnId;
@@ -690,8 +688,8 @@ class _ChatPageState extends State<ChatPage> {
       final has = _input.text.trim().isNotEmpty;
       if (has != _hasText && mounted) setState(() => _hasText = has);
     });
-    _sub = widget.client.notifications.listen(_onNotification);
-    _approvalSub = widget.client.approvals.listen(_onApproval);
+    widget.client.notifications.listen(_onNotification);
+    widget.client.approvals.listen(_onApproval);
     unawaited(_open());
   }
 
@@ -1118,6 +1116,33 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  /// Кнопка действия в компоузере: таргет минимум 48×48 (Android),
+  /// ripple/pressed feedback через InkWell, подписка через Tooltip.
+  Widget _actionButton({
+    required VoidCallback onTap,
+    required IconData icon,
+    required Color color,
+    required String tooltip,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: Container(
+          width: 48,
+          height: 48,
+          margin: const EdgeInsets.only(right: 4, bottom: 2),
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: 18, color: _white),
+        ),
+      ),
+    );
+  }
+
   Widget _composer() {
     return SafeArea(
       top: false,
@@ -1161,33 +1186,18 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
             if (_turnActive)
-              GestureDetector(
+              _actionButton(
                 onTap: _stop,
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  margin: const EdgeInsets.only(right: 4, bottom: 2),
-                  decoration: const BoxDecoration(
-                    color: _ink,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.stop, size: 16, color: _white),
-                ),
+                icon: Icons.stop,
+                color: _ink,
+                tooltip: 'Остановить генерацию',
               )
             else if (_hasText)
-              GestureDetector(
+              _actionButton(
                 onTap: _send,
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  margin: const EdgeInsets.only(right: 4, bottom: 2),
-                  decoration: const BoxDecoration(
-                    color: _coral,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.arrow_upward,
-                      size: 18, color: _white),
-                ),
+                icon: Icons.arrow_upward,
+                color: _coral,
+                tooltip: 'Отправить',
               )
             else
               IconButton(
@@ -1196,7 +1206,7 @@ class _ChatPageState extends State<ChatPage> {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       content: Text('Голосовой ввод скоро появится')));
                 },
-                tooltip: 'Голос',
+                tooltip: 'Голосовой ввод скоро появится',
               ),
           ],
         ),
