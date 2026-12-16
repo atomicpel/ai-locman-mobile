@@ -1,0 +1,43 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * *' # ежедневная автоматическая проверка в 06:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Analyze + tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Версия инструментов
+        run: flutter --version
+
+      - name: Получить зависимости
+        run: flutter pub get
+
+      - name: Анализ кода
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Тесты
+        run: flutter test
