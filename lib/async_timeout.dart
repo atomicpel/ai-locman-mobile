@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 /// Терминальная контекстная ошибка операции.
 class AsyncOperationError implements Exception {
@@ -59,7 +60,7 @@ Future<T> callWithTimeout<T>(
       return result;
     } on TimeoutException {
       if (attempt < retries) {
-        var delay = baseDelay * (2 ** (attempt - 1));
+        var delay = baseDelay * math.pow(2, attempt - 1).toInt();
         if (delay > maxDelay) {
           delay = maxDelay;
         }
@@ -83,4 +84,7 @@ Future<T> callWithTimeout<T>(
       );
     }
   }
+  // unreachable when retries >= 1; guards against a non-nullable return
+  // type being able to fall through.
+  throw StateError('retries must be >= 1');
 }
