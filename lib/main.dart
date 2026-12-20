@@ -400,7 +400,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _openChat(String threadId, String title) async {
+  Future<void> _openChat(String threadId, String title, {bool resume = true}) async {
     _scaffoldKey.currentState?.closeDrawer();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -409,6 +409,7 @@ class _HomePageState extends State<HomePage> {
           threadId: threadId,
           title: title,
           cwd: widget.cwd,
+          resume: resume,
         ),
       ),
     );
@@ -419,7 +420,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final id = await widget.client.startThread(widget.cwd);
       if (!mounted) return;
-      await _openChat(id, 'Новый чат');
+      await _openChat(id, 'Новый чат', resume: false);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -659,12 +660,17 @@ class ChatPage extends StatefulWidget {
   final String threadId;
   final String title;
   final String cwd;
+  /// true — поток уже существовал, надо thread/resume перед открытием.
+  /// false — поток только что создан thread/start, resume не нужен (сервер
+  /// возвращает -32600 «no rollout found for thread id»).
+  final bool resume;
   const ChatPage({
     super.key,
     required this.client,
     required this.threadId,
     required this.title,
     this.cwd = _defaultCwd,
+    this.resume = true,
   });
 
   @override
@@ -695,7 +701,9 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _open() async {
     try {
-      await widget.client.resumeThread(widget.threadId);
+      if (widget.resume) {
+        await widget.client.resumeThread(widget.threadId);
+      }
       final thread = await widget.client.readThread(widget.threadId);
       if (!mounted) return;
       setState(() {
