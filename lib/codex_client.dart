@@ -678,11 +678,14 @@ class CodexClient {
   }
 
   Future<String> startThread(String cwd) async {
+    // thread/start берёт те же поля, что и у работающего телеграм-бота (Hermes):
+    // cwd + опциональные developerInstructions/modelProvider/model + personality.
+    // approvalPolicy/approvalsReviewer/sandbox не шлём: sandbox — строка enum
+    // ('read-only' | 'workspace-write' | 'danger-full-access'), а не объект {'type': ...},
+    // иначе сервер возвращает -32600 «unknown variant 'type'».
     final res = await request('thread/start', <String, dynamic>{
       'cwd': cwd,
-      'approvalPolicy': 'on-request',
-      'approvalsReviewer': 'user',
-      'sandbox': <String, dynamic>{'type': 'workspace-write'},
+      'personality': 'none',
     });
     final thread = res['thread'];
     if (thread is Map && thread['id'] is String) {
@@ -694,8 +697,6 @@ class CodexClient {
   Future<void> resumeThread(String threadId) async {
     await request('thread/resume', <String, dynamic>{
       'threadId': threadId,
-      'approvalPolicy': 'on-request',
-      'approvalsReviewer': 'user',
     });
   }
 
