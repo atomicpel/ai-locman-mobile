@@ -682,7 +682,7 @@ class CodexClient {
       'cwd': cwd,
       'approvalPolicy': 'on-request',
       'approvalsReviewer': 'user',
-      'sandbox': <String, dynamic>{'type': 'workspaceWrite'},
+      'sandbox': <String, dynamic>{'type': 'workspace-write'},
     });
     final thread = res['thread'];
     if (thread is Map && thread['id'] is String) {
