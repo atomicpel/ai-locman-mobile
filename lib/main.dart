@@ -686,6 +686,8 @@ class _ChatPageState extends State<ChatPage> {
   bool _hasText = false;
   String? _turnId;
   String? _error;
+  StreamSubscription<Map<String, dynamic>>? _notifSub;
+  StreamSubscription<ApprovalRequest>? _approvalSub;
 
   @override
   void initState() {
@@ -694,9 +696,18 @@ class _ChatPageState extends State<ChatPage> {
       final has = _input.text.trim().isNotEmpty;
       if (has != _hasText && mounted) setState(() => _hasText = has);
     });
-    widget.client.notifications.listen(_onNotification);
-    widget.client.approvals.listen(_onApproval);
+    _notifSub = widget.client.notifications.listen(_onNotification);
+    _approvalSub = widget.client.approvals.listen(_onApproval);
     unawaited(_open());
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _scroll.dispose();
+    _notifSub?.cancel();
+    _approvalSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _open() async {
