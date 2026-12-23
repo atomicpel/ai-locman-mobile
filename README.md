@@ -30,7 +30,9 @@ URL сервера: `wss://chat.example.com` (замените на адрес �
 
 1. Поднять `version` в `pubspec.yaml` (число после `+` тоже).
 2. Влить изменения в `main` и отправить ветку `release/vX.Y.Z`.
-3. Actions соберёт APK, подпишет его и создаст релиз `vX.Y.Z`.
+3. Если сборка не запустилась сама (ветка совпадает с `main`), выполнить
+   `gh workflow run build.yml --ref release/vX.Y.Z`.
+4. Actions соберёт APK, подпишет его и создаст релиз `vX.Y.Z`.
 
 Ключ подписи лежит в секретах `ANDROID_KEYSTORE_B64` и
 `ANDROID_KEYSTORE_PASSWORD`. Храните его копию: с другим ключом обновление
