@@ -44,12 +44,10 @@ jobs:
       - name: Платформенные файлы Flutter
         run: |
           mkdir -p .stash
-          cp lib/main.dart lib/codex_client.dart .stash/
-          cp test/widget_test.dart .stash/ 2>/dev/null || true
+          cp -r lib test .stash/
           flutter create --org app --project-name ai_locman_mobile --platforms android .
-          cp .stash/main.dart lib/main.dart
-          cp .stash/codex_client.dart lib/codex_client.dart
-          cp .stash/widget_test.dart test/widget_test.dart 2>/dev/null || true
+          rm -rf lib test
+          cp -r .stash/lib .stash/test .
           rm -rf .stash
 
       - name: Иконка приложения
@@ -96,6 +94,31 @@ jobs:
           set -o pipefail
           flutter build apk --release --target-platform android-arm64 --dart-define=SERVER_IP="$SERVER_IP" 2>&1 | tee report/build.txt
 
+      # Постоянный ключ: без него каждая сборка подписана случайным debug-ключом
+      # и новая версия не ставится поверх старой.
+      - name: Подпись APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            case "$GITHUB_REF" in
+              refs/heads/release/*) echo "Нет секрета ANDROID_KEYSTORE_B64"; exit 1 ;;
+            esac
+            echo "::warning::Ключа подписи нет, APK подписан debug-ключом"
+            exit 0
+          fi
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          KS="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$KS"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS"
+          SIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias ai-locman \
+            --ks-pass env:KS_PASS "$APK"
+          "$SIGNER" verify --print-certs "$APK" | tee report/signature.txt
+          grep -q 'CN=AI Locman' report/signature.txt
+
       - name: Проверка APK
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk
@@ -118,12 +141,18 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
 
+      - name: Номер версии
+        id: version
+        run: |
+          echo "tag=v$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)" >> "$GITHUB_OUTPUT"
+
       - name: Релиз (только ветки release/*)
         if: startsWith(github.ref, 'refs/heads/release/')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: AI Лоцман ${{ steps.version.outputs.tag }}
           files: build/app/outputs/flutter-apk/app-release.apk
           fail_on_unmatched_files: true
 

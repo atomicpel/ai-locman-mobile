@@ -4,7 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat_log.dart';
 import 'codex_client.dart';
+import 'connection_keeper.dart';
+
+part 'approval_sheet.dart';
 
 // Дизайн — в стиле мобильного Claude (1.26.x):
 // тёплый кремовый фон, коралловый акцент, серифные заголовки,
@@ -143,9 +147,46 @@ class TitlePill extends StatelessWidget {
               style: const TextStyle(fontSize: 14, color: _ink),
             ),
           ),
-          const Icon(Icons.arrow_drop_down, size: 18, color: _muted),
         ],
       ),
+    );
+  }
+}
+
+/// Полоса под шапкой, пока нет связи с сервером.
+class ConnectionBanner extends StatelessWidget {
+  final ConnectionKeeper keeper;
+  const ConnectionBanner(this.keeper, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: keeper,
+      builder: (context, _) {
+        if (keeper.status != LinkStatus.reconnecting) {
+          return const SizedBox.shrink();
+        }
+        return Material(
+          color: _warm,
+          child: ListTile(
+            dense: true,
+            leading: const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2, color: _coral),
+            ),
+            title: const Text('Нет связи с сервером, переподключаюсь…'),
+            subtitle: keeper.lastError == null
+                ? null
+                : Text(keeper.lastError!,
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+            trailing: TextButton(
+              onPressed: keeper.retryNow,
+              child: const Text('Сейчас'),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -158,9 +199,11 @@ class RootPage extends StatefulWidget {
   State createState() => _RootPageState();
 }
 
-class _RootPageState extends State<RootPage> {
+class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   final _client = CodexClient();
-  bool _connected = false;
+  late final _keeper = ConnectionKeeper(_client);
+  late final StreamSubscription<void> _approvalSub;
+  bool _showingApproval = false;
   bool _busy = false;
 
   final _urlCtrl = TextEditingController(text: _defaultUrl);
@@ -170,13 +213,50 @@ class _RootPageState extends State<RootPage> {
   @override
   void initState() {
     super.initState();
-    _loadPrefs();
-    _client.onDone.listen((_) {
-      if (mounted && _connected) {
-        setState(() => _connected = false);
-        _snack('Соединение с сервером закрыто');
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadPrefs());
+    _keeper.addListener(_onLink);
+    _approvalSub = _client.approvalsChanged
+        .listen((_) => unawaited(_showApprovals()));
+  }
+
+  void _onLink() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _keeper.retryNow();
+  }
+
+  /// Запросы показываются поверх любого экрана, по одному.
+  Future<void> _showApprovals() async {
+    if (_showingApproval) return;
+    _showingApproval = true;
+    try {
+      while (mounted && _client.pendingApprovals.isNotEmpty) {
+        final req = _client.pendingApprovals.first;
+        final answer = await showModalBottomSheet<_ApprovalAnswer>(
+          context: context,
+          isScrollControlled: true,
+          isDismissible: false,
+          enableDrag: false,
+          useSafeArea: true,
+          backgroundColor: _white,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          builder: (_) => ApprovalSheet(client: _client, request: req),
+        );
+        _client.answerApproval(
+          req,
+          answer?.decision ?? ApprovalDecision.decline,
+          answers: answer?.answers ?? const <String, String>{},
+        );
       }
-    });
+    } finally {
+      _showingApproval = false;
+    }
   }
 
   Future<void> _loadPrefs() async {
@@ -205,12 +285,9 @@ class _RootPageState extends State<RootPage> {
     setState(() => _busy = true);
     try {
       await _savePrefs();
-      await _client.connect(_urlCtrl.text.trim(), _tokenCtrl.text.trim());
+      await _keeper.connect(_urlCtrl.text.trim(), _tokenCtrl.text.trim());
       if (!mounted) return;
-      setState(() {
-        _connected = true;
-        _busy = false;
-      });
+      setState(() => _busy = false);
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -223,6 +300,10 @@ class _RootPageState extends State<RootPage> {
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
     _cwdCtrl.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_approvalSub.cancel());
+    _keeper.removeListener(_onLink);
+    _keeper.dispose();
     unawaited(_client.close());
     super.dispose();
   }
@@ -250,15 +331,13 @@ class _RootPageState extends State<RootPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_connected) {
+    if (_keeper.status != LinkStatus.offline) {
       return HomePage(
         client: _client,
+        keeper: _keeper,
         cwd: _cwdCtrl.text.trim().isEmpty ? _defaultCwd : _cwdCtrl.text.trim(),
         serverUrl: _urlCtrl.text.trim(),
-        onDisconnect: () async {
-          await _client.close();
-          if (mounted) setState(() => _connected = false);
-        },
+        onDisconnect: () => unawaited(_keeper.disconnect()),
       );
     }
     return Scaffold(
@@ -351,12 +430,14 @@ String threadTitle(Map<String, dynamic> t) {
 /// Домашний экран в стиле Claude: приветствие + боковая панель сессий.
 class HomePage extends StatefulWidget {
   final CodexClient client;
+  final ConnectionKeeper keeper;
   final String cwd;
   final String serverUrl;
   final VoidCallback onDisconnect;
   const HomePage({
     super.key,
     required this.client,
+    required this.keeper,
     required this.cwd,
     required this.serverUrl,
     required this.onDisconnect,
@@ -372,14 +453,29 @@ class _HomePageState extends State<HomePage> {
   bool _loading = true;
   String? _error;
   String _query = '';
+  late int _generation = widget.keeper.generation;
 
   @override
   void initState() {
     super.initState();
+    widget.keeper.addListener(_onLink);
     unawaited(_refresh());
   }
 
+  void _onLink() {
+    if (widget.keeper.generation == _generation) return;
+    _generation = widget.keeper.generation;
+    unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    widget.keeper.removeListener(_onLink);
+    super.dispose();
+  }
+
   Future<void> _refresh() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -406,6 +502,7 @@ class _HomePageState extends State<HomePage> {
       MaterialPageRoute<void>(
         builder: (_) => ChatPage(
           client: widget.client,
+          keeper: widget.keeper,
           threadId: threadId,
           title: title,
           cwd: widget.cwd,
@@ -606,7 +703,9 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-      body: ListView(
+      body: Column(children: [
+        ConnectionBanner(widget.keeper),
+        Expanded(child: ListView(
         padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
         children: [
           const Center(child: ClaudeStar(size: 48)),
@@ -643,20 +742,15 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ],
-      ),
+      )),
+      ]),
     );
   }
 }
 
-class _Entry {
-  final String kind; // user | assistant | command | system
-  final String itemId;
-  String text;
-  _Entry(this.kind, this.itemId, this.text);
-}
-
 class ChatPage extends StatefulWidget {
   final CodexClient client;
+  final ConnectionKeeper keeper;
   final String threadId;
   final String title;
   final String cwd;
@@ -667,6 +761,7 @@ class ChatPage extends StatefulWidget {
   const ChatPage({
     super.key,
     required this.client,
+    required this.keeper,
     required this.threadId,
     required this.title,
     this.cwd = _defaultCwd,
@@ -680,14 +775,18 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
-  final _entries = <_Entry>[];
-  final _byItem = <String, _Entry>{};
-  bool _turnActive = false;
+  var _log = ChatLog();
+  late String _threadId = widget.threadId;
+  late String _title = widget.title;
+
+  /// В потоке уже есть (или могли появиться) сообщения. Пустой новый поток
+  /// сервер на диск не пишет, поэтому thread/resume для него невозможен.
+  late bool _persisted = widget.resume;
+  late int _generation = widget.keeper.generation;
+  bool _ready = false;
   bool _hasText = false;
-  String? _turnId;
   String? _error;
   StreamSubscription<Map<String, dynamic>>? _notifSub;
-  StreamSubscription<ApprovalRequest>? _approvalSub;
 
   @override
   void initState() {
@@ -697,259 +796,97 @@ class _ChatPageState extends State<ChatPage> {
       if (has != _hasText && mounted) setState(() => _hasText = has);
     });
     _notifSub = widget.client.notifications.listen(_onNotification);
-    _approvalSub = widget.client.approvals.listen(_onApproval);
-    unawaited(_open());
+    widget.keeper.addListener(_onLink);
+    if (_persisted) {
+      unawaited(_open());
+    } else {
+      _ready = true;
+    }
   }
 
   @override
   void dispose() {
+    widget.keeper.removeListener(_onLink);
+    unawaited(_notifSub?.cancel());
     _input.dispose();
     _scroll.dispose();
-    _notifSub?.cancel();
-    _approvalSub?.cancel();
     super.dispose();
   }
 
+  void _onLink() {
+    if (!mounted) return;
+    setState(() {});
+    if (widget.keeper.generation == _generation) return;
+    _generation = widget.keeper.generation;
+    unawaited(_open());
+  }
+
+  /// Загружает чат: при открытии и заново после каждого переподключения.
   Future<void> _open() async {
+    final generation = _generation;
+    setState(() {
+      _ready = false;
+      _error = null;
+    });
     try {
-      if (widget.resume) {
-        await widget.client.resumeThread(widget.threadId);
+      if (!_persisted) {
+        final id = await widget.client.startThread(widget.cwd);
+        if (!mounted || generation != _generation) return;
+        setState(() {
+          _threadId = id;
+          _ready = true;
+        });
+        return;
       }
-      final thread = await widget.client.readThread(widget.threadId);
-      if (!mounted) return;
+      final threadId = _threadId;
+      await widget.client.resumeThread(threadId);
+      final thread = await widget.client.readThread(threadId);
+      if (!mounted || generation != _generation || threadId != _threadId) {
+        return;
+      }
       setState(() {
-        _entries.clear();
-        _byItem.clear();
-        final turns = thread['turns'];
-        if (turns is List) {
-          for (final turn in turns) {
-            if (turn is Map) _addTurnHistory(Map<String, dynamic>.from(turn));
-          }
-        }
+        _log.load(thread);
+        _ready = true;
       });
       _scrollDown();
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    }
-  }
-
-  void _addTurnHistory(Map<String, dynamic> turn) {
-    final items = turn['items'];
-    if (items is! List) return;
-    for (final raw in items) {
-      if (raw is! Map) continue;
-      _addItem(Map<String, dynamic>.from(raw), fromHistory: true);
-    }
-  }
-
-  void _addItem(Map<String, dynamic> item, {bool fromHistory = false}) {
-    final type = item['type'];
-    final id = item['id']?.toString() ?? '';
-    if (type == 'userMessage') {
-      final content = item['content'];
-      final buf = StringBuffer();
-      if (content is List) {
-        for (final c in content) {
-          if (c is Map && c['text'] is String) buf.write(c['text']);
-        }
+      if (mounted && generation == _generation) {
+        setState(() => _error = e.toString());
       }
-      final text = buf.toString();
-      if (text.isNotEmpty) _put(_Entry('user', id, text));
-    } else if (type == 'agentMessage') {
-      final text = item['text'];
-      if (text is String && text.isNotEmpty) {
-        _put(_Entry('assistant', id, text));
-      }
-    } else if (type == 'commandExecution') {
-      final parts = <String>[];
-      final cmd = item['command'];
-      if (cmd is List) parts.add('\$ ${cmd.join(' ')}');
-      final out = item['aggregatedOutput'];
-      if (out is String && out.trim().isNotEmpty) parts.add(out.trim());
-      if (parts.isNotEmpty) _put(_Entry('command', id, parts.join('\n')));
-    } else if (type == 'fileChange' && fromHistory) {
-      _put(_Entry('system', id, 'Изменения файлов применены'));
     }
   }
 
-  _Entry _put(_Entry e) {
-    final existing = _byItem[e.itemId];
-    if (existing != null && e.itemId.isNotEmpty) {
-      existing.text = e.text;
-      return existing;
+  Future<void> _newChat() async {
+    try {
+      final id = await widget.client.startThread(widget.cwd);
+      if (!mounted) return;
+      setState(() {
+        _log = ChatLog();
+        _threadId = id;
+        _title = 'Новый чат';
+        _persisted = false;
+        _ready = true;
+        _error = null;
+      });
+    } catch (e) {
+      _snack('Ошибка: $e');
     }
-    _entries.add(e);
-    if (e.itemId.isNotEmpty) _byItem[e.itemId] = e;
-    return e;
   }
 
-  _Entry _entryFor(String kind, String itemId) {
-    final existing = _byItem[itemId];
-    if (existing != null) return existing;
-    final e = _Entry(kind, itemId, '');
-    _entries.add(e);
-    if (itemId.isNotEmpty) _byItem[itemId] = e;
-    return e;
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(text)));
   }
 
   void _onNotification(Map<String, dynamic> msg) {
-    final method = msg['method']?.toString() ?? '';
-    final params = msg['params'] is Map
-        ? Map<String, dynamic>.from(msg['params'] as Map)
-        : <String, dynamic>{};
-    final threadId = params['threadId'];
-    if (threadId != null && threadId.toString() != widget.threadId) return;
-    if (!mounted) return;
-    setState(() {
-      if (method == 'item/agentMessage/delta') {
-        final itemId = params['itemId']?.toString() ?? '';
-        final delta = params['delta'];
-        if (delta is String) _entryFor('assistant', itemId).text += delta;
-      } else if (method == 'item/plan/delta') {
-        final itemId = params['itemId']?.toString() ?? '';
-        final delta = params['delta'];
-        if (delta is String) _entryFor('system', itemId).text += delta;
-      } else if (method == 'item/started' || method == 'item/completed') {
-        final item = params['item'];
-        if (item is Map) {
-          _addItem(Map<String, dynamic>.from(item),
-              fromHistory: method == 'item/completed');
-        }
-      } else if (method == 'turn/started') {
-        final turn = params['turn'];
-        _turnId = turn is Map ? turn['id']?.toString() : null;
-        _turnActive = true;
-      } else if (method == 'turn/completed') {
-        _turnActive = false;
-        _turnId = null;
-      }
-    });
-    _scrollDown();
-  }
-
-  Future<void> _onApproval(ApprovalRequest req) async {
-    if (!mounted) return;
-    final isPermissions = req.method.contains('permissions/requestApproval');
-    final decision = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: _line,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Row(
-                children: [
-                  ClaudeStar(size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Подтверждение',
-                    style: TextStyle(
-                      fontFamily: _serif,
-                      fontSize: 22,
-                      color: _ink,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                isPermissions
-                    ? 'Codex запрашивает дополнительные разрешения'
-                    : 'Codex хочет выполнить действие на сервере',
-                style: const TextStyle(color: _muted),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: _panelWarm,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: SelectableText(
-                  req.describe(),
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 13,
-                    color: _ink,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _danger,
-                        side: const BorderSide(color: _line),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      onPressed: () => Navigator.of(ctx).pop('decline'),
-                      child: const Text('Запретить'),
-                    ),
-                  ),
-                  if (!isPermissions) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextButton(
-                        onPressed: () =>
-                            Navigator.of(ctx).pop('acceptForSession'),
-                        child: const Text('Для сессии',
-                            style: TextStyle(color: _ink)),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _ink,
-                        foregroundColor: _white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      onPressed: () => Navigator.of(ctx).pop('accept'),
-                      child: const Text('Разрешить'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (isPermissions) {
-      // Ответ permissions-запроса: пустой профиль = ничего не разрешено.
-      widget.client.reply(req.id, <String, dynamic>{
-        'permissions': <String, dynamic>{},
-        'scope': 'turn',
-      });
-    } else {
-      widget.client.answerApproval(req, decision ?? 'decline');
+    final params = msg['params'];
+    if (!mounted || params is! Map) return;
+    if (params['threadId']?.toString() != _threadId) return;
+    if (_log.apply(
+        msg['method'].toString(), Map<String, dynamic>.from(params))) {
+      setState(() {});
+      _scrollDown();
     }
   }
 
@@ -965,36 +902,42 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
-  Future<void> _sendText(String text) async {
-    if (text.trim().isEmpty || _turnActive) return;
+  Future<void> _sendText(String raw) async {
+    final text = raw.trim();
+    if (text.isEmpty || _log.turnActive) return;
+    if (!_ready || !widget.keeper.online) {
+      _snack('Нет связи с чатом, сообщение не отправлено');
+      return;
+    }
+    final log = _log;
+    final clientId =
+        'm-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 32)}';
+    if (_input.text.trim() == text) _input.clear();
     setState(() {
-      _entries.add(_Entry('user', '', text.trim()));
-      _turnActive = true;
+      log.addLocalUser(text, clientId);
+      _persisted = true;
     });
     _scrollDown();
     try {
-      await widget.client.startTurn(widget.threadId, text.trim());
+      final turnId = await widget.client.startTurn(_threadId, text, clientId);
+      if (mounted) setState(() => log.turnAccepted(turnId));
     } catch (e) {
       if (!mounted) return;
-      setState(() => _turnActive = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Ошибка: $e')));
+      setState(() => log.failLocalUser(clientId));
+      if (_input.text.isEmpty) _input.text = text;
+      _snack('Ошибка: $e');
     }
   }
 
-  Future<void> _send() async {
-    final text = _input.text;
-    _input.clear();
-    await _sendText(text);
-  }
+  Future<void> _send() => _sendText(_input.text);
 
   Future<void> _stop() async {
-    final turnId = _turnId;
+    final turnId = _log.turnId;
     if (turnId == null) return;
     try {
-      await widget.client.interruptTurn(widget.threadId, turnId);
-    } catch (_) {
-      // turn/completed всё равно придёт или соединение закроется
+      await widget.client.interruptTurn(_threadId, turnId);
+    } catch (e) {
+      _snack('Не удалось остановить: $e');
     }
   }
 
@@ -1019,7 +962,7 @@ class _ChatPageState extends State<ChatPage> {
               title: const Text('Новый чат'),
               onTap: () {
                 Navigator.of(ctx).pop();
-                Navigator.of(context).pop();
+                unawaited(_newChat());
               },
             ),
           ],
@@ -1028,9 +971,9 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _bubble(_Entry e) {
+  Widget _bubble(ChatEntry e) {
     switch (e.kind) {
-      case 'user':
+      case EntryKind.user:
         return Align(
           alignment: Alignment.centerRight,
           child: Container(
@@ -1044,7 +987,7 @@ class _ChatPageState extends State<ChatPage> {
                 style: const TextStyle(color: _ink, fontSize: 16)),
           ),
         );
-      case 'command':
+      case EntryKind.command:
         return Container(
           margin: const EdgeInsets.fromLTRB(16, 6, 16, 6),
           padding: const EdgeInsets.all(12),
@@ -1055,12 +998,12 @@ class _ChatPageState extends State<ChatPage> {
             border: Border.all(color: _line),
           ),
           child: SelectableText(
-            e.text,
+            e.display,
             style: const TextStyle(
                 fontFamily: 'monospace', fontSize: 12.5, color: _ink),
           ),
         );
-      case 'system':
+      case EntryKind.system:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
           child: SelectableText(
@@ -1068,7 +1011,15 @@ class _ChatPageState extends State<ChatPage> {
             style: const TextStyle(color: _muted, fontSize: 14),
           ),
         );
-      default:
+      case EntryKind.error:
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+          child: SelectableText(
+            e.text,
+            style: const TextStyle(color: _danger, fontSize: 14),
+          ),
+        );
+      case EntryKind.assistant:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 20),
           child: SelectableText(
@@ -1138,7 +1089,7 @@ class _ChatPageState extends State<ChatPage> {
   /// Кнопка действия в компоузере: таргет минимум 48×48 (Android),
   /// ripple/pressed feedback через InkWell, подписка через Tooltip.
   Widget _actionButton({
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
     required IconData icon,
     required Color color,
     required String tooltip,
@@ -1204,28 +1155,19 @@ class _ChatPageState extends State<ChatPage> {
                 onSubmitted: (_) => _send(),
               ),
             ),
-            if (_turnActive)
+            if (_log.turnActive)
               _actionButton(
                 onTap: _stop,
                 icon: Icons.stop,
                 color: _ink,
                 tooltip: 'Остановить генерацию',
               )
-            else if (_hasText)
-              _actionButton(
-                onTap: _send,
-                icon: Icons.arrow_upward,
-                color: _coral,
-                tooltip: 'Отправить',
-              )
             else
-              IconButton(
-                icon: const Icon(Icons.mic_none, color: _muted),
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      content: Text('Голосовой ввод скоро появится')));
-                },
-                tooltip: 'Голосовой ввод скоро появится',
+              _actionButton(
+                onTap: _hasText ? _send : null,
+                icon: Icons.arrow_upward,
+                color: _hasText ? _coral : _line,
+                tooltip: 'Отправить',
               ),
           ],
         ),
@@ -1236,28 +1178,40 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: TitlePill(widget.title)),
+      appBar: AppBar(title: TitlePill(_title)),
       body: Column(
         children: [
-          if (_error != null)
-            Container(
-              width: double.infinity,
+          ConnectionBanner(widget.keeper),
+          if (_error != null && widget.keeper.online)
+            Material(
               color: _danger,
-              padding: const EdgeInsets.all(10),
-              child: Text('Ошибка открытия сессии: $_error',
-                  style: const TextStyle(color: _white)),
+              child: ListTile(
+                title: Text('Ошибка открытия чата: $_error',
+                    style: const TextStyle(color: _white)),
+                trailing: TextButton(
+                  onPressed: () => unawaited(_open()),
+                  child: const Text('Повторить',
+                      style: TextStyle(color: _white)),
+                ),
+              ),
             ),
-          if (_turnActive)
+          if (_log.notice != null)
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child:
+                  Text(_log.notice!, style: const TextStyle(color: _muted)),
+            ),
+          if (_log.turnActive || (!_ready && _error == null))
             const LinearProgressIndicator(
                 color: _coral, backgroundColor: _line),
           Expanded(
-            child: _entries.isEmpty
-                ? _emptyState()
+            child: _log.entries.isEmpty
+                ? (_ready ? _emptyState() : const SizedBox.shrink())
                 : ListView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.only(top: 12, bottom: 12),
-                    itemCount: _entries.length,
-                    itemBuilder: (context, i) => _bubble(_entries[i]),
+                    itemCount: _log.entries.length,
+                    itemBuilder: (context, i) => _bubble(_log.entries[i]),
                   ),
           ),
           _composer(),

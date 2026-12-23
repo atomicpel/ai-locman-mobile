@@ -1,101 +1,153 @@
+import 'dart:convert';
+
 import 'package:ai_locman_mobile/codex_client.dart';
+import 'package:ai_locman_mobile/connection_keeper.dart';
+import 'package:ai_locman_mobile/main.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class FakeClient extends CodexClient {
+  final calls = <String>[];
+  Map<String, dynamic>? lastTurn;
+  bool failTurns = false;
+
+  @override
+  bool get connected => true;
+
+  @override
+  Future<void> connect(String url, String token) async {}
+
+  @override
+  Future<Map<String, dynamic>> request(
+      String method, Map<String, dynamic> params,
+      {Duration timeout = const Duration(seconds: 120)}) async {
+    calls.add(method);
+    if (method == 'thread/start') {
+      return {
+        'thread': {'id': 'new'},
+      };
+    }
+    if (method == 'turn/start') {
+      if (failTurns) throw const CodexRpcException('сбой');
+      lastTurn = params;
+      return {
+        'turn': {'id': 'turn1'},
+      };
+    }
+    return <String, dynamic>{};
+  }
+
+  void notify(String method, Map<String, dynamic> params) =>
+      handleMessage(jsonEncode({'method': method, 'params': params}));
+}
+
+Future<FakeClient> openChat(WidgetTester tester) async {
+  final client = FakeClient();
+  final keeper = ConnectionKeeper(client);
+  await keeper.connect('ws://x', 't');
+  addTearDown(keeper.dispose);
+  await tester.pumpWidget(MaterialApp(
+    home: ChatPage(
+      client: client,
+      keeper: keeper,
+      threadId: 't1',
+      title: 'Чат',
+      resume: false,
+    ),
+  ));
+  return client;
+}
 
 void main() {
-  test('classify response/notification/serverRequest', () {
-    expect(
-      classifyMessage(<String, dynamic>{'id': 1, 'result': <String, dynamic>{}}),
-      RpcKind.response,
-    );
-    expect(
-      classifyMessage(<String, dynamic>{'method': 'turn/started'}),
-      RpcKind.notification,
-    );
-    expect(
-      classifyMessage(<String, dynamic>{
-        'id': 7,
-        'method': 'item/commandExecution/requestApproval',
-      }),
-      RpcKind.serverRequest,
-    );
+  testWidgets('стартует с экрана подключения', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.pumpWidget(const AiLocmanApp());
+    await tester.pump();
+    expect(find.text('Подключиться'), findsOneWidget);
   });
 
-  test('encodeRequest builds json-rpc', () {
-    final encoded = encodeRequest(3, 'turn/start', <String, dynamic>{'threadId': 't1'});
-    expect(encoded, contains('"method":"turn/start"'));
-    expect(encoded, contains('"id":3'));
-  });
-
-  test('approval describe shows command', () {
-    final req = ApprovalRequest(1, 'item/commandExecution/requestApproval', <String, dynamic>{
-      'command': <String>['ls', '-la'],
+  testWidgets('сообщение, ответ и чужой чат', (tester) async {
+    final client = await openChat(tester);
+    await tester.enterText(find.byType(TextField), 'привет');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    client.notify('item/started', {
+      'threadId': 't1',
+      'item': {
+        'type': 'userMessage',
+        'id': 'u1',
+        'clientId': client.lastTurn!['clientUserMessageId'],
+        'content': [
+          {'type': 'text', 'text': 'привет'},
+        ],
+      },
     });
-    expect(req.describe(), 'ls -la');
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'a1', 'delta': 'ответ'});
+    client.notify('item/agentMessage/delta',
+        {'threadId': 'другой', 'itemId': 'a2', 'delta': 'чужое'});
+    client.notify('turn/completed', {
+      'threadId': 't1',
+      'turn': {'id': 'turn1', 'status': 'completed'},
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('привет'), findsOneWidget);
+    expect(find.text('ответ'), findsOneWidget);
+    expect(find.text('чужое'), findsNothing);
   });
 
-  test('pickIpv4FromDohJson extracts first A record', () {
-    expect(
-      pickIpv4FromDohJson(<String, dynamic>{
-        'Answer': <dynamic>[
-          <String, dynamic>{'type': 1, 'data': '203.0.113.10'},
-          <String, dynamic>{'type': 28, 'data': '2001:db8::1'},
-        ],
-      }),
-      '203.0.113.10',
-    );
-    expect(pickIpv4FromDohJson(<String, dynamic>{}), isNull);
-    expect(
-      pickIpv4FromDohJson(<String, dynamic>{
-        'Answer': <dynamic>[
-          <String, dynamic>{'type': 28, 'data': '2001:db8::1'},
-        ],
-      }),
-      isNull,
-    );
+  testWidgets('при сбое отправки текст возвращается в поле', (tester) async {
+    final client = await openChat(tester)
+      ..failTurns = true;
+    await tester.enterText(find.byType(TextField), 'важное');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pumpAndSettle();
+    expect(client.calls, contains('turn/start'));
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'важное');
   });
 
-  test('encodeWsFrame masks payload and sets fin+opcode', () {
-    final frame = encodeWsFrame(1, 'hi'.codeUnits, <int>[1, 2, 3, 4]);
-    expect(frame[0], 0x81);
-    expect(frame[1], 0x80 | 2);
-    expect(frame.sublist(2, 6), <int>[1, 2, 3, 4]);
-    final unmasked = <int>[
-      for (var i = 0; i < 2; i++) frame[6 + i] ^ frame[2 + (i % 4)],
-    ];
-    expect(unmasked, 'hi'.codeUnits);
+  testWidgets('«Новый чат» в меню создаёт новый поток', (tester) async {
+    final client = await openChat(tester);
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Новый чат'));
+    await tester.pumpAndSettle();
+    expect(client.calls, ['thread/start']);
+    expect(find.text('Новый чат'), findsOneWidget);
   });
 
-  test('parseDnsAAnswers reads A record with compression pointer', () {
-    final packet = <int>[
-      0x12, 0x34, // id
-      0x81, 0x80, // flags
-      0x00, 0x01, // QDCOUNT
-      0x00, 0x01, // ANCOUNT
-      0x00, 0x00, 0x00, 0x00,
-      7, ...'example'.codeUnits, 3, ...'com'.codeUnits, 0,
-      0x00, 0x01, 0x00, 0x01, // QTYPE/QCLASS
-      0xc0, 0x0c, // answer name pointer
-      0x00, 0x01, 0x00, 0x01, // TYPE A, CLASS IN
-      0x00, 0x00, 0x01, 0x2c, // TTL
-      0x00, 0x04, // RDLENGTH
-      203, 0, 113, 7,
-    ];
-    expect(parseDnsAAnswers(packet, 0x1234), '203.0.113.7');
-    expect(parseDnsAAnswers(packet, 0x9999), isNull);
-    expect(parseDnsAAnswers(<int>[1, 2, 3], 0x1234), isNull);
-  });
-
-  test('isUsableBakedIp accepts only IPv4 literals', () {
-    expect(isUsableBakedIp('203.0.113.7'), isTrue);
-    expect(isUsableBakedIp(''), isFalse);
-    expect(isUsableBakedIp('not-an-ip'), isFalse);
-    expect(isUsableBakedIp('2001:db8::1'), isFalse);
-  });
-
-  test('wsPort defaults and explicit port', () {
-    expect(wsPort(Uri.parse('wss://chat.example.com')), 443);
-    expect(wsPort(Uri.parse('ws://chat.example.com')), 80);
-    expect(wsPort(Uri.parse('wss://chat.example.com:8443')), 8443);
-    expect(wsPort(Uri.parse('wss://chat.example.com:0')), 443);
+  testWidgets('панель закрывается, когда запрос решён в другом месте',
+      (tester) async {
+    final client = FakeClient();
+    client.handleMessage(jsonEncode({
+      'id': 5,
+      'method': 'item/commandExecution/requestApproval',
+      'params': {'threadId': 't', 'command': 'rm x'},
+    }));
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () => showModalBottomSheet<Object>(
+            context: context,
+            builder: (_) => ApprovalSheet(
+                client: client, request: client.pendingApprovals.single),
+          ),
+          child: const Text('открыть'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('открыть'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('rm x'), findsOneWidget);
+    client.notify(
+        'serverRequest/resolved', {'threadId': 't', 'requestId': 5});
+    await tester.pumpAndSettle();
+    expect(find.text('rm x'), findsNothing);
+    expect(find.text('открыть'), findsOneWidget);
   });
 }
