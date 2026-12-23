@@ -1,0 +1,269 @@
+/// Состояние одного чата: история, стриминг, статус хода.
+/// Чистый Dart без Flutter, чтобы логику можно было проверять тестами.
+enum EntryKind { user, assistant, command, system, error }
+
+class ChatEntry {
+  final EntryKind kind;
+  String itemId;
+  String text;
+  String output;
+  String footer;
+
+  /// Задан у сообщения, отправленного с этого телефона и ещё не
+  /// подтверждённого сервером.
+  String? clientId;
+
+  ChatEntry(
+    this.kind,
+    this.itemId,
+    this.text, {
+    this.output = '',
+    this.footer = '',
+    this.clientId,
+  });
+
+  static const _maxOutput = 4000;
+
+  String get display {
+    final out = output.trim();
+    return <String>[
+      if (text.isNotEmpty) text,
+      if (out.isNotEmpty)
+        out.length > _maxOutput
+            ? '…${out.substring(out.length - _maxOutput)}'
+            : out,
+      if (footer.isNotEmpty) footer,
+    ].join('\n');
+  }
+}
+
+/// Понятный текст ошибки хода.
+String describeTurnError(dynamic error) {
+  final message = error is Map ? error['message']?.toString() ?? '' : '';
+  if (message.contains('401 Unauthorized')) {
+    return 'Codex на сервере не авторизован. '
+        'Выполните на сервере команду: codex login --device-auth';
+  }
+  return message.isEmpty ? 'Codex не смог выполнить запрос' : message;
+}
+
+class ChatLog {
+  final List<ChatEntry> entries = <ChatEntry>[];
+  final Map<String, ChatEntry> _byItem = <String, ChatEntry>{};
+  bool turnActive = false;
+  String? turnId;
+
+  /// Временное состояние, например повторное подключение к модели.
+  String? notice;
+
+  void addLocalUser(String text, String clientId) {
+    entries.add(ChatEntry(EntryKind.user, '', text, clientId: clientId));
+    turnActive = true;
+    turnId = null;
+    notice = null;
+  }
+
+  /// Отправка не удалась: убираем сообщение, текст вернётся в поле ввода.
+  void failLocalUser(String clientId) {
+    entries.removeWhere((e) => e.clientId == clientId);
+    turnActive = false;
+  }
+
+  void turnAccepted(String? id) {
+    if (turnActive) turnId ??= id;
+  }
+
+  /// Полная перезагрузка из ответа thread/read.
+  void load(Map<String, dynamic> thread) {
+    final old = Map<String, ChatEntry>.of(_byItem);
+    final unsent = entries.where((e) => e.clientId != null).toList();
+    final confirmed = <String>{};
+    entries.clear();
+    _byItem.clear();
+    turnActive = false;
+    turnId = null;
+    notice = null;
+
+    final turns = thread['turns'];
+    for (final turn in turns is List ? turns : const <dynamic>[]) {
+      if (turn is! Map) continue;
+      final items = turn['items'];
+      for (final raw in items is List ? items : const <dynamic>[]) {
+        if (raw is! Map) continue;
+        if (raw['clientId'] is String) confirmed.add(raw['clientId'] as String);
+        _addItem(Map<String, dynamic>.from(raw));
+      }
+      _finishTurn(turn);
+      turnActive = turn['status'] == 'inProgress';
+      turnId = turnActive ? turn['id']?.toString() : null;
+    }
+    // Стриминг мог уйти дальше снимка: не укорачиваем уже полученный текст.
+    for (final e in _byItem.entries) {
+      final before = old[e.key];
+      if (before != null &&
+          before.text.length > e.value.text.length &&
+          before.text.startsWith(e.value.text)) {
+        e.value.text = before.text;
+      }
+    }
+    entries.addAll(unsent.where((e) => !confirmed.contains(e.clientId)));
+  }
+
+  /// Применяет уведомление. Возвращает true, если экран надо перерисовать.
+  bool apply(String method, Map<String, dynamic> params) {
+    final itemId = params['itemId']?.toString() ?? '';
+    final delta = params['delta'];
+    switch (method) {
+      case 'item/agentMessage/delta':
+        if (delta is! String) return false;
+        notice = null;
+        _entryFor(EntryKind.assistant, itemId).text += delta;
+        return true;
+      case 'item/plan/delta':
+        if (delta is! String) return false;
+        _entryFor(EntryKind.system, itemId).text += delta;
+        return true;
+      case 'item/commandExecution/outputDelta':
+        if (delta is! String) return false;
+        _entryFor(EntryKind.command, itemId).output += delta;
+        return true;
+      case 'item/started':
+      case 'item/completed':
+        final item = params['item'];
+        if (item is! Map) return false;
+        _addItem(Map<String, dynamic>.from(item));
+        return true;
+      case 'turn/started':
+        final turn = params['turn'];
+        turnActive = true;
+        turnId = turn is Map ? turn['id']?.toString() : null;
+        return true;
+      case 'turn/completed':
+        final turn = params['turn'];
+        if (turn is Map) _finishTurn(turn);
+        turnActive = false;
+        turnId = null;
+        notice = null;
+        return true;
+      case 'error':
+        if (params['willRetry'] == true) {
+          notice = 'Codex восстанавливает связь с моделью…';
+        } else {
+          _addError(params['turnId'], params['error']);
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  void _finishTurn(Map<dynamic, dynamic> turn) {
+    if (turn['status'] == 'failed') {
+      _addError(turn['id'], turn['error']);
+    } else if (turn['status'] == 'interrupted') {
+      _put(ChatEntry(EntryKind.system, 'stop:${turn['id']}', 'Остановлено'));
+    }
+  }
+
+  void _addError(dynamic turn, dynamic error) {
+    _put(ChatEntry(EntryKind.error, 'error:$turn', describeTurnError(error)));
+  }
+
+  void _addItem(Map<String, dynamic> item) {
+    final id = item['id']?.toString() ?? '';
+    final status = item['status'];
+    switch (item['type']) {
+      case 'userMessage':
+        final content = item['content'];
+        final text = <String>[
+          if (content is List)
+            for (final c in content)
+              if (c is Map && c['text'] is String) c['text'] as String,
+        ].join();
+        if (text.isEmpty) return;
+        final clientId = item['clientId'];
+        for (final e in entries) {
+          if (clientId != null && e.clientId == clientId) {
+            // Это наше же сообщение: привязываем, а не показываем второй раз.
+            e.clientId = null;
+            e.itemId = id;
+            _byItem[id] = e;
+            return;
+          }
+        }
+        _put(ChatEntry(EntryKind.user, id, text));
+      case 'agentMessage':
+        final text = item['text'];
+        if (text is String && text.isNotEmpty) {
+          _put(ChatEntry(EntryKind.assistant, id, text));
+        }
+      case 'plan':
+        final text = item['text'];
+        if (text is String && text.isNotEmpty) {
+          _put(ChatEntry(EntryKind.system, id, text));
+        }
+      case 'commandExecution':
+        final cmd = item['command'];
+        final out = item['aggregatedOutput'];
+        final exit = item['exitCode'];
+        _put(ChatEntry(
+          EntryKind.command,
+          id,
+          '\$ ${cmd is List ? cmd.join(' ') : cmd ?? ''}',
+          output: out is String ? out : '',
+          footer: status == 'declined'
+              ? 'Команда запрещена'
+              : exit is int && exit != 0
+                  ? 'Код выхода: $exit'
+                  : status == 'failed'
+                      ? 'Команда не выполнена'
+                      : '',
+        ));
+      case 'fileChange':
+        final changes = item['changes'];
+        _put(ChatEntry(
+          EntryKind.system,
+          id,
+          <String>[
+            switch (status) {
+              'completed' => 'Файлы изменены:',
+              'declined' => 'Изменения файлов запрещены:',
+              'failed' => 'Не удалось изменить файлы:',
+              _ => 'Codex готовит изменения файлов:',
+            },
+            if (changes is List)
+              for (final c in changes)
+                if (c is Map) '• ${c['path']}',
+          ].join('\n'),
+        ));
+      case 'mcpToolCall':
+        _put(ChatEntry(
+          EntryKind.system,
+          id,
+          'Инструмент ${item['server']}/${item['tool']}'
+          '${status == 'failed' ? ': ошибка' : ''}',
+        ));
+    }
+  }
+
+  void _put(ChatEntry e) {
+    final existing = _byItem[e.itemId];
+    if (existing == null) {
+      entries.add(e);
+      if (e.itemId.isNotEmpty) _byItem[e.itemId] = e;
+      return;
+    }
+    existing.text = e.text;
+    existing.footer = e.footer;
+    if (e.output.isNotEmpty) existing.output = e.output;
+  }
+
+  ChatEntry _entryFor(EntryKind kind, String itemId) {
+    final existing = _byItem[itemId];
+    if (existing != null) return existing;
+    final e = ChatEntry(kind, itemId, '');
+    entries.add(e);
+    if (itemId.isNotEmpty) _byItem[itemId] = e;
+    return e;
+  }
+}

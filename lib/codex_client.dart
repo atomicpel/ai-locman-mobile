@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'approvals.dart';
+
+export 'approvals.dart';
+
 /// Классификация входящего JSON-RPC-сообщения app-server.
 enum RpcKind { response, notification, serverRequest }
 
@@ -21,28 +25,6 @@ String encodeRequest(int id, String method, Map<String, dynamic> params) {
     'method': method,
     'params': params,
   });
-}
-
-/// Запрос от сервера к клиенту (подтверждение команды/файлов и т.п.).
-class ApprovalRequest {
-  final dynamic id;
-  final String method;
-  final Map<String, dynamic> params;
-  const ApprovalRequest(this.id, this.method, this.params);
-
-  /// Короткое человекочитаемое описание для диалога подтверждения.
-  String describe() {
-    final cmd = params['command'];
-    if (cmd is List) return cmd.join(' ');
-    if (cmd is String) return cmd;
-    final reason = params['reason'];
-    if (reason is String && reason.isNotEmpty) return reason;
-    final changes = params['changes'];
-    if (changes is List && changes.isNotEmpty) {
-      return 'Изменения файлов: ${changes.length}';
-    }
-    return method;
-  }
 }
 
 class CodexRpcException implements Exception {
@@ -245,7 +227,10 @@ abstract class WsTransport {
 
 class _SocketWebSocketTransport implements WsTransport {
   final WebSocket _ws;
-  _SocketWebSocketTransport(this._ws);
+  _SocketWebSocketTransport(this._ws) {
+    // Мобильная сеть рвётся молча: без ping обрыв не заметить.
+    _ws.pingInterval = const Duration(seconds: 20);
+  }
   @override
   Stream<String> get stream => _ws.map((d) => d.toString());
   @override
@@ -264,6 +249,8 @@ class _ManualWsTransport implements WsTransport {
   final _fragment = <int>[];
   var _handshaked = false;
   var _closed = false;
+  var _alive = true;
+  Timer? _keepAlive;
   Completer<void>? _handshakeCompleter;
 
   _ManualWsTransport(this._socket);
@@ -309,8 +296,29 @@ class _ManualWsTransport implements WsTransport {
       '',
     ];
     socket.add(ascii.encode(lines.join('\r\n')));
-    await transport._handshakeCompleter!.future.timeout(timeout);
+    try {
+      await transport._handshakeCompleter!.future.timeout(timeout);
+    } catch (_) {
+      socket.destroy();
+      rethrow;
+    }
+    transport._keepAlive =
+        Timer.periodic(const Duration(seconds: 20), (_) => transport._ping());
     return transport;
+  }
+
+  void _ping() {
+    if (!_alive) {
+      _socket.destroy();
+      _onSocketClosed();
+      return;
+    }
+    _alive = false;
+    try {
+      _sendFrame(0x9, const <int>[]);
+    } catch (_) {
+      _onSocketClosed();
+    }
   }
 
   @override
@@ -336,6 +344,7 @@ class _ManualWsTransport implements WsTransport {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _keepAlive?.cancel();
     try {
       _sendFrame(0x8, const <int>[]);
     } catch (_) {}
@@ -351,6 +360,7 @@ class _ManualWsTransport implements WsTransport {
           const SocketException('Соединение закрыто до WebSocket handshake'));
     }
     _closed = true;
+    _keepAlive?.cancel();
     if (!_controller.isClosed) _controller.close();
   }
 
@@ -367,6 +377,7 @@ class _ManualWsTransport implements WsTransport {
   }
 
   void _onBytes(List<int> chunk) {
+    _alive = true;
     _buf.addAll(chunk);
     if (!_handshaked) {
       final headerEnd = _findHeaderEnd();
@@ -528,7 +539,6 @@ Future<WsTransport> _webSocketConnect(
       'первая попытка: $firstError');
 }
 
-/// Минимальный клиент протокола Codex app-server поверх WebSocket.
 /// IP сервера, вшитый при сборке (GitHub secret → --dart-define).
 /// Это последний рубеж, когда на телефоне не работает никакой DNS:
 /// ни системный, ни DoH, ни UDP. В исходниках адреса нет.
@@ -540,47 +550,73 @@ bool isUsableBakedIp(String value) {
   return addr != null && addr.type == InternetAddressType.IPv4;
 }
 
+/// Минимальный клиент протокола Codex app-server поверх WebSocket.
 class CodexClient {
   WsTransport? _ws;
+  int _session = 0;
   int _nextId = 0;
   final _pending = <Object, Completer<Map<String, dynamic>>>{};
+  final _approvals = <Object, ApprovalRequest>{};
+  final _fileChanges = <String, dynamic>{};
   final _notif = StreamController<Map<String, dynamic>>.broadcast();
-  final _approvals = StreamController<ApprovalRequest>.broadcast();
+  final _approvalsChanged = StreamController<void>.broadcast();
   final _done = StreamController<void>.broadcast();
 
   /// Уведомления сервера (стриминг текста, item/turn события и т.д.).
   Stream<Map<String, dynamic>> get notifications => _notif.stream;
 
-  /// Запросы сервера, требующие решения пользователя (апрувы).
-  Stream<ApprovalRequest> get approvals => _approvals.stream;
+  /// Запросы сервера, на которые ещё не ответили, в порядке поступления.
+  List<ApprovalRequest> get pendingApprovals => _approvals.values.toList();
 
-  /// Соединение закрылось.
+  /// Список [pendingApprovals] изменился.
+  Stream<void> get approvalsChanged => _approvalsChanged.stream;
+
+  /// Соединение оборвалось (не из-за вызова [close]).
   Stream<void> get onDone => _done.stream;
 
   bool get connected => _ws != null;
 
   Future<void> connect(String url, String token) async {
     await close();
+    final session = _session;
     final ws = await _webSocketConnect(url, <String, String>{
       'Authorization': 'Bearer $token',
     });
+    if (session != _session) {
+      unawaited(ws.close());
+      throw const CodexRpcException('Подключение отменено');
+    }
     _ws = ws;
-    ws.stream.listen(
-      (data) => _onData(data),
-      onError: (_) => _onClosed(),
-      onDone: _onClosed,
-    );
-    await request('initialize', <String, dynamic>{
-      'clientInfo': <String, dynamic>{
-        'name': 'ai-locman-mobile',
-        'title': 'AI Лоцман',
-        'version': '1.0.0',
-      },
-      'capabilities': <String, dynamic>{'experimentalApi': true},
-    });
+    void lost() {
+      // Закрытие старого сокета не должно ронять новое соединение.
+      if (!identical(_ws, ws)) return;
+      _reset();
+      _done.add(null);
+    }
+
+    ws.stream.listen(handleMessage, onError: (_) => lost(), onDone: lost);
+    try {
+      await request(
+        'initialize',
+        <String, dynamic>{
+          'clientInfo': <String, dynamic>{
+            'name': 'ai-locman-mobile',
+            'title': 'AI Лоцман',
+            'version': '1.2.0',
+          },
+          'capabilities': <String, dynamic>{'experimentalApi': true},
+        },
+        timeout: const Duration(seconds: 20),
+      );
+      send(<String, dynamic>{'method': 'initialized'});
+    } catch (_) {
+      if (identical(_ws, ws)) await close();
+      rethrow;
+    }
   }
 
-  void _onData(String raw) {
+  /// Разбор одного входящего сообщения.
+  void handleMessage(String raw) {
     Object? decoded;
     try {
       decoded = jsonDecode(raw);
@@ -589,50 +625,99 @@ class CodexClient {
     }
     if (decoded is! Map) return;
     final msg = Map<String, dynamic>.from(decoded);
+    final params = msg['params'] is Map
+        ? Map<String, dynamic>.from(msg['params'] as Map)
+        : <String, dynamic>{};
     switch (classifyMessage(msg)) {
       case RpcKind.response:
         final completer = _pending.remove(msg['id']);
         if (completer == null || completer.isCompleted) return;
-        if (msg['error'] != null) {
-          completer.completeError(
-            CodexRpcException('Ошибка сервера: ${msg['error']}'),
-          );
+        final error = msg['error'];
+        if (error != null) {
+          completer.completeError(CodexRpcException(
+            'Ошибка сервера: ${error is Map ? error['message'] : error}',
+          ));
         } else {
           final result = msg['result'];
           completer.complete(
-            result is Map ? Map<String, dynamic>.from(result) : <String, dynamic>{},
+            result is Map
+                ? Map<String, dynamic>.from(result)
+                : <String, dynamic>{},
           );
         }
       case RpcKind.notification:
-        if (!_notif.isClosed) _notif.add(msg);
+        _track(msg['method'].toString(), params);
+        _notif.add(msg);
       case RpcKind.serverRequest:
-        if (!_approvals.isClosed) {
-          _approvals.add(ApprovalRequest(
-            msg['id'],
-            msg['method'].toString(),
-            msg['params'] is Map
-                ? Map<String, dynamic>.from(msg['params'] as Map)
-                : <String, dynamic>{},
-          ));
-        }
+        _onServerRequest(
+            msg['id'] as Object, msg['method'].toString(), params);
     }
   }
 
-  void _onClosed() {
-    for (final c in _pending.values) {
+  void _track(String method, Map<String, dynamic> params) {
+    if (method == 'serverRequest/resolved') {
+      if (_approvals.remove(params['requestId']) != null) {
+        _approvalsChanged.add(null);
+      }
+      return;
+    }
+    // Запрос на правку файлов содержит только itemId, сами правки приходят
+    // раньше в item/started: запоминаем их для окна подтверждения.
+    final item = params['item'];
+    if (item is! Map || item['type'] != 'fileChange') return;
+    final itemId = item['id'].toString();
+    if (method == 'item/started') _fileChanges[itemId] = item['changes'];
+    if (method == 'item/completed') _fileChanges.remove(itemId);
+  }
+
+  void _onServerRequest(
+      Object id, String method, Map<String, dynamic> params) {
+    final changes = _fileChanges[params['itemId']];
+    final req = ApprovalRequest(id, method, <String, dynamic>{
+      ...params,
+      if (changes != null) 'changes': changes,
+    });
+    if (req.kind == ApprovalKind.unsupported) {
+      // Без ответа ход Codex завис бы в ожидании.
+      send(<String, dynamic>{
+        'id': id,
+        'error': <String, dynamic>{
+          'code': -32601,
+          'message': 'Не поддерживается мобильным клиентом: $method',
+        },
+      });
+      return;
+    }
+    _approvals[id] = req;
+    _approvalsChanged.add(null);
+  }
+
+  void _reset() {
+    _ws = null;
+    final pending = _pending.values.toList();
+    _pending.clear();
+    for (final c in pending) {
       if (!c.isCompleted) {
         c.completeError(const CodexRpcException('Соединение закрыто'));
       }
     }
-    _pending.clear();
-    _ws = null;
-    if (!_done.isClosed) _done.add(null);
+    _fileChanges.clear();
+    if (_approvals.isNotEmpty) {
+      _approvals.clear();
+      _approvalsChanged.add(null);
+    }
+  }
+
+  /// Отправка сырого JSON-RPC сообщения.
+  void send(Map<String, dynamic> message) {
+    _ws?.add(jsonEncode(<String, dynamic>{'jsonrpc': '2.0', ...message}));
   }
 
   Future<Map<String, dynamic>> request(
     String method,
-    Map<String, dynamic> params,
-  ) {
+    Map<String, dynamic> params, {
+    Duration timeout = const Duration(seconds: 120),
+  }) {
     final ws = _ws;
     if (ws == null) {
       return Future<Map<String, dynamic>>.error(
@@ -644,7 +729,7 @@ class CodexClient {
     _pending[id] = completer;
     ws.add(encodeRequest(id, method, params));
     return completer.future.timeout(
-      const Duration(seconds: 120),
+      timeout,
       onTimeout: () {
         _pending.remove(id);
         throw const CodexRpcException('Таймаут запроса к серверу');
@@ -652,17 +737,20 @@ class CodexClient {
     );
   }
 
-  void reply(dynamic id, Map<String, dynamic> result) {
-    _ws?.add(jsonEncode(<String, dynamic>{
-      'jsonrpc': '2.0',
-      'id': id,
-      'result': result,
-    }));
-  }
-
-  /// Ответ на запрос сервера. decision: accept | acceptForSession | decline
-  void answerApproval(ApprovalRequest req, String decision) {
-    reply(req.id, <String, dynamic>{'decision': decision});
+  /// Ответ на запрос сервера.
+  void answerApproval(
+    ApprovalRequest req,
+    ApprovalDecision decision, {
+    Map<String, String> answers = const <String, String>{},
+  }) {
+    // Запрос уже решён в другом месте или относится к старому соединению.
+    if (!identical(_approvals[req.id], req)) return;
+    _approvals.remove(req.id);
+    send(<String, dynamic>{
+      'id': req.id,
+      'result': req.buildResult(decision, answers: answers),
+    });
+    _approvalsChanged.add(null);
   }
 
   // --- Высокоуровневые операции ---
@@ -711,13 +799,19 @@ class CodexClient {
     return <String, dynamic>{};
   }
 
-  Future<void> startTurn(String threadId, String text) async {
-    await request('turn/start', <String, dynamic>{
+  /// Запускает ход и возвращает его id. По [clientMessageId] чат узнаёт своё
+  /// сообщение, когда сервер пришлёт его обратно.
+  Future<String?> startTurn(
+      String threadId, String text, String clientMessageId) async {
+    final res = await request('turn/start', <String, dynamic>{
       'threadId': threadId,
+      'clientUserMessageId': clientMessageId,
       'input': <Map<String, dynamic>>[
         <String, dynamic>{'type': 'text', 'text': text},
       ],
     });
+    final turn = res['turn'];
+    return turn is Map ? turn['id']?.toString() : null;
   }
 
   Future<void> interruptTurn(String threadId, String turnId) async {
@@ -727,9 +821,12 @@ class CodexClient {
     });
   }
 
+  /// Закрывает соединение по инициативе приложения, [onDone] не срабатывает.
   Future<void> close() async {
+    _session++;
     final ws = _ws;
-    _ws = null;
-    await ws?.close();
+    _reset();
+    // Не ждём: на мёртвой сети закрытие сокета может тянуться секундами.
+    if (ws != null) unawaited(ws.close().catchError((_) {}));
   }
 }

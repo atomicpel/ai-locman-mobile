@@ -524,7 +524,7 @@ let user = call_with_timeout(
 
 ### Dart: Future (для проекта ai-locman-mobile)
 
-Полный файл: `lib/async_timeout.dart` в репозитории `ai-locman-mobile`.
+Полный файл был в `lib/async_timeout.dart` до версии 1.2.0 (удалён: приложение его не использовало).
 
 ```dart
 import 'dart:async';

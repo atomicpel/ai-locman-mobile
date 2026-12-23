@@ -7,7 +7,8 @@
   подтверждение команд с телефона, список сессий, выбор рабочей папки.
 - Серверная часть: `codex app-server --listen ws://127.0.0.1:4577
   --ws-auth capability-token --ws-token-file <токен>` за Caddy
-  (см. `deploy/`). На сервере нужен один раз выполненный `codex login`.
+  (см. `deploy/`). На сервере нужен один раз выполненный
+  `codex login --device-auth` (проверка: `codex login status`).
 - Сборка APK — GitHub Actions (`.github/workflows/build.yml`),
   по образцу репозитория atomicpel/locman.
 
@@ -16,3 +17,21 @@
 URL сервера: `wss://chat.example.com` (замените на адрес вашего сервера)
 Токен: содержимое файла токена на сервере (`ai-locman-mobile/run/ws.token`).
 Рабочая папка по умолчанию: `/root`
+
+## Устройство кода
+
+- `lib/codex_client.dart`: WebSocket, JSON-RPC, методы app-server.
+- `lib/connection_keeper.dart`: переподключение после обрыва.
+- `lib/approvals.dart`, `lib/approval_sheet.dart`: подтверждения и вопросы Codex.
+- `lib/chat_log.dart`: история и стриминг чата.
+- `lib/main.dart`: экраны.
+
+## Выпуск версии
+
+1. Поднять `version` в `pubspec.yaml` (число после `+` тоже).
+2. Влить изменения в `main` и отправить ветку `release/vX.Y.Z`.
+3. Actions соберёт APK, подпишет его и создаст релиз `vX.Y.Z`.
+
+Ключ подписи лежит в секретах `ANDROID_KEYSTORE_B64` и
+`ANDROID_KEYSTORE_PASSWORD`. Храните его копию: с другим ключом обновление
+не установится поверх старой версии.
