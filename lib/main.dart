@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,217 +32,6 @@ const _line = Color(0xFFD7E3E8);
 const _accent = Color(0xFF006C68);
 const _danger = Color(0xFFC0392B);
 
-/// Цвета и размеры интерфейса
-const _chatBackground = Color(0x0D0D0D);
-const _chatAreaBackground = Color(0x1A1A1A);
-const _drawerBackground = Color(0x1F1F1F);
-const _buttonBackground = Color(0x2A2A2A);
-const _primaryText = Color(0xECECEC);
-const _secondaryText = Color(0x9A9A9A);
-const _accentColor = Color(0x006C68);
-const _inputHeight = 58.0;
-const _fabSize = 24.0;
-const _avatarRadius = 22.0;
-const _headerHeight = 80.0;
-const _bottomNavOvalHeight = 46.0;
-const _bottomNavOvalWidth = 66.0;
-const _messageMargin = 8.0;
-const _listTileSpacing = 4.0;
-const _chipSpacing = 8.0;
-const _sourceIconSize = 20.0;
-
-/// Коэффициент межстрочного интервала (1.5 как в ТЗ)
-const _lineHeight = 1.5;
-
-/// Иконки шагов сводки
-const _stepReadIcon = 'book';
-const _stepSearchIcon = 'globe';
-const _stepThoughtIcon = 'gray_dot';
-
-/// Текст подсказки поля ввода
-const _inputPlaceholder = 'Спросите…';
-const _voiceModeLabel = 'Голосовой режим';
-const +chatAttachLabel = '+';
-
-/// Текты кнопок действий с ответом
-const _copyLabel = 'Копировать';
-const _shareLabel = 'Поделиться';
-const _readAloudLabel = 'Озвучить';
-const _likeLabel = 'Нравится';
-const _dislikeLabel = 'Не нравится';
-const _repeatLabel = 'Повторить';
-
-/// Текст о возможных ошибках
-const _aiErrorText = 'ИИ может ошибаться';
-
-/// Метки нижних вкладок (иконки без текста)
-const _tabChatsIcon = 'chat';
-const _tabProjectsIcon = 'folder';
-const _tabCodeIcon = 'code';
-const _tabArtifactsIcon = 'artifacts';
-/// Границы скругления
-const _borderRadius16 = BorderRadius.circular(16.0);
-const _borderRadius20 = BorderRadius.circular(20.0);
-const _borderRadius32 = BorderRadius.circular(32.0);
-const _borderRadius50 = BorderRadius.circular(50.0);
-
-/// Текстовые стили
-const _textStyle17 = TextStyle(
-  fontSize: 17,
-  color: Color(0xECECEC),
-  height: 1.5,
-);
-const _textStyleSecondary =
-    TextStyle(fontSize: 12, color: Color(0x9A9A9A));
-const _textStyleSmall = TextStyle(fontSize: 10, color: Color(0x9A9A9A));
-const _textStyleLabel = TextStyle(fontSize: 20, color: Color(0xFF006C68));
-
-/// Стили для шагов сводки
-const _stepIconSize = 20.0;
-const _stepTextFontSize = 14.0;
-const _stepTextFontSizeSmall = 12.0;
-const _stepLineThickness = 1.0;
-
-/// Анимации
-const _animationDuration = Duration(milliseconds: 200);
-const _fadeInDuration = Duration(milliseconds: 150);
-
-const _gitApprovalHint =
-    'Если для запрошенной Git-операции нужны запись или сеть, запроси '
-    'подтверждение конкретной команды через exec_command с '
-    'sandbox_permissions=require_escalated. При отказе остановись.';
-/// Шаг сводки работы ИИ
-enum StepType { read, search, thought }
-
-class ChatStep {
-  final String id;
-  final StepType type;
-  final String title;
-  final String status;
-  ChatStep(this.id, this.type, this.title, this.status);
-  Map<String, dynamic> toJson() => {
-    "id": id,
-    "type": type.toString().split(".").last,
-    "title": title,
-    "status": status,
-  };
-  factory ChatStep.fromJson(Map<String, dynamic> json) => ChatStep(
-    json["id"],
-    StepType.values.firstWhere(
-      (e) => e.toString().split(".").last == json["type"],
-      orElse: () => StepType.search,
-    ),
-    json["title"],
-    json["status"],
-  );
-}
-
-/// Детали шага (поиск, чтение и т.д.)
-class StepDetails {
-  final String query;
-  final List<String>? results;
-  StepDetails(this.query, this.results);
-  Map<String, dynamic> toJson() => {"query": query, "results": results};
-  factory StepDetails.fromJson(Map<String, dynamic> json) => StepDetails(
-    json["query"],
-    json["results"],
-  );
-}
-
-class SearchResult {
-  final String title;
-  final String url;
-  SearchResult(this.title, this.url);
-  Map<String, dynamic> toJson() => {"title": title, "url": url};
-  factory SearchResult.fromJson(Map<String, dynamic> json) => SearchResult(
-    json["title"],
-    json["url"],
-  );
-}
-
-/// Сообщение в чате
-enum MessageRole { user, assistant, system }
-
-class ChatMessage {
-  final MessageRole role;
-  final String text;
-  final String? timestamp;
-  final List<String>? sources;
-  final bool isLoading;
-  final List<ChatStep>? steps;
-
-  ChatMessage({
-    required this.role,
-    required this.text,
-    this.timestamp,
-    this.sources,
-    this.isLoading = false,
-    this.steps,
-  });
-
-  Map<String, dynamic> toJson() => {
-    "role": role.toString().split(".").last,
-    "text": text,
-    "timestamp": timestamp,
-    "sources": sources,
-    "isLoading": isLoading,
-    "steps": steps?.map((s) => s.toJson()).toList(),
-  }
-
-  factory ChatMessage.fromJson(Map<String, dynamic> json) {
-    final roleStr = json["role"];
-    final Role = MessageRole.values.firstWhere(
-      (e) => e.toString().split(".").last == roleStr,
-      orElse: () => MessageRole.user,
-    );
-    return ChatMessage(
-      role: Role,
-      text: json["text"],
-      timestamp: json["timestamp"] as String?,
-      sources: json["sources"] as List<String>?,
-      isLoading: json["isLoading"] as bool? ?? false,
-      steps: json["steps"] != null
-          ? (json["steps"] as List).map((s) => ChatStep.fromJson(s)).toList()
-          : null,
-    );
-}
-/// Шаг сводки работы ИИ
-enum StepType { read, search, thought }
-
-class ChatStep {
-  final String id;
-  final StepType type;
-  final String title;
-  final String status;
-  ChatStep(this.id, this.type, this.title, this.status);
-  Map<String, dynamic> toJson() => {
-    "id": id,
-    "type": type.toString().split(".").last,
-    "title": title,
-    "status": status,
-  };
-  factory ChatStep.fromJson(Map<String, dynamic> json) => ChatStep(
-    json["id"],
-    StepType.values.firstWhere(
-      (e) => e.toString().split(".").last == json["type"],
-      orElse: () => StepType.search,
-    ),
-    json["title"],
-    json["status"],
-  );
-}
-
-/// Детали шага (поиск, чтение и т.д.)
-class StepDetails {
-  final String query;
-  final List<String>? results;
-  StepDetails(this.query, this.results);
-  Map<String, dynamic> toJson() => {"query": query, "results": results};
-  factory StepDetails.fromJson(Map<String, dynamic> json) => StepDetails(
-    json["query"],
-    json["results"],
-  );
-}
 const _headingFont = 'sans-serif';
 
 void main() {
@@ -1123,7 +913,24 @@ class _ChatPageState extends State<ChatPage> {
       case EntryKind.assistant:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 20),
-          child: _ChatMarkdown(e.text),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _ChatMarkdown(e.text),
+              IconButton(
+                tooltip: 'Копировать ответ',
+                icon: const Icon(Icons.copy_outlined, size: 20, color: _muted),
+                onPressed: () async {
+                  try {
+                    await Clipboard.setData(ClipboardData(text: e.text));
+                    if (mounted) _snack('Ответ скопирован');
+                  } on Exception {
+                    if (mounted) _snack('Не удалось скопировать ответ');
+                  }
+                },
+              ),
+            ],
+          ),
         );
     }
   }
@@ -1243,7 +1050,7 @@ class _ChatPageState extends State<ChatPage> {
                 minLines: 1,
                 maxLines: 5,
                 decoration: const InputDecoration(
-                  hintText: 'Сообщение Codex',
+                  hintText: 'Спросите…',
                   hintStyle: TextStyle(color: _muted),
                   border: InputBorder.none,
                   filled: false,

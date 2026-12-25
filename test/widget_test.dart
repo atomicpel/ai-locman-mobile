@@ -467,6 +467,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('привет'), findsOneWidget);
     expect(find.text('ответ'), findsOneWidget);
+    expect(find.byTooltip('Копировать ответ'), findsOneWidget);
     expect(find.text('чужое'), findsNothing);
   });
 

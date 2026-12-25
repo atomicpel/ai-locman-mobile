@@ -35,7 +35,7 @@ class _ChatMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const body = TextStyle(color: _ink, fontSize: 16, height: 1.45);
+    const body = TextStyle(color: _ink, fontSize: 17, height: 1.5);
     if (!_markup.hasMatch(text)) return SelectableText(text, style: body);
     return SelectionArea(child: MarkdownBody(
       data: text,
