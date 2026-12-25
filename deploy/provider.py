@@ -27,6 +27,14 @@ def command(env, check=False):
         config["shell_environment_policy.exclude"] = ["LOCMAN_PROVIDER_KEY"]
     elif not local:
         raise ValueError("Missing LOCMAN_PROVIDER_KEY")
+    # Only opt in when this endpoint really is the historical FCC gateway.
+    if env.get("LOCMAN_FCC_ALIAS") == "1":
+        if not local:
+            raise ValueError("FCC alias requires a local FCC endpoint")
+        config.update({key.replace("model_providers.locman.", "model_providers.fcc."): value
+                       for key, value in config.items()
+                       if key.startswith("model_providers.locman.")})
+        config["model_providers.fcc.name"] = "FCC"
     args = ["/root/.local/bin/codex", "app-server"]
     for key, value in config.items():
         args.extend(["-c", key + "=" + json.dumps(value)])

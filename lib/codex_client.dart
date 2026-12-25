@@ -616,7 +616,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.1',
+            'version': '2.0.0-dev.2',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -840,10 +840,37 @@ class CodexClient {
     ];
   }
 
-  Future<List<Map<String, dynamic>>> listModels() =>
-      _listPages('model/list', {'includeHidden': false}, 'model');
+  Future<List<String>> listProviders() async {
+    final result = await request('modelProvider/list', {},
+        timeout: const Duration(seconds: 10));
+    final rows = result['data'];
+    if (rows is! List) return [];
+    return rows.whereType<Map>().map((r) => r['id']).whereType<String>()
+        .where((id) => id.trim().isNotEmpty).toSet().toList();
+  }
 
-  Future<String> startThread(String cwd, {String? model}) async {
+  Future<List<Map<String, dynamic>>> listModels({String? provider}) =>
+      _listPages('model/list', {
+        'includeHidden': false,
+        if (provider != null) 'modelProvider': provider,
+      }, 'model');
+
+  Future<String> forkThread(String threadId, String provider, {String? model}) async {
+    final res = await request('thread/fork', {
+      'threadId': threadId,
+      'modelProvider': provider,
+      if (model != null) 'model': model,
+      'excludeTurns': true,
+    });
+    final thread = res['thread'];
+    if (res['modelProvider'] != provider || thread is! Map ||
+        thread['id'] is! String || thread['id'] == threadId || thread['id'] == '') {
+      throw const CodexRpcException('Сервер не подтвердил копию и провайдера');
+    }
+    return thread['id'] as String;
+  }
+
+  Future<String> startThread(String cwd, {String? model, String? provider}) async {
     // thread/start берёт те же поля, что и у работающего телеграм-бота (Hermes):
     // cwd + опциональные developerInstructions/modelProvider/model + personality.
     // approvalPolicy/approvalsReviewer/sandbox не шлём: sandbox — строка enum
@@ -852,9 +879,13 @@ class CodexClient {
     final res = await request('thread/start', <String, dynamic>{
       'cwd': cwd,
       'personality': 'none',
+      if (provider != null) 'modelProvider': provider,
       if (model != null) 'model': model,
     });
     final thread = res['thread'];
+    if (provider != null && res['modelProvider'] != provider) {
+      throw const CodexRpcException('Сервер не подтвердил провайдера');
+    }
     if (thread is Map && thread['id'] is String) {
       return thread['id'] as String;
     }
@@ -863,6 +894,7 @@ class CodexClient {
 
   Future<void> resumeThread(String threadId, {String? provider}) async {
     final result = await request('thread/resume', <String, dynamic>{
+      'excludeTurns': true,
       'threadId': threadId,
       if (provider != null) 'modelProvider': provider,
     });

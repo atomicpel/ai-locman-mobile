@@ -397,6 +397,7 @@ class ChatPage extends StatefulWidget {
   final ConnectionKeeper keeper;
   final String threadId;
   final String? newChatModel;
+  final String? newChatProvider;
   final String? originalProvider;
   final String title;
   final String cwd;
@@ -410,6 +411,7 @@ class ChatPage extends StatefulWidget {
     required this.keeper,
     required this.threadId,
     this.newChatModel,
+    this.newChatProvider,
     this.originalProvider,
     required this.title,
     this.cwd = _defaultCwd,
@@ -433,6 +435,9 @@ class _ChatPageState extends State<ChatPage> {
   late bool _persisted = widget.resume;
   late int _generation = widget.keeper.generation;
   bool _ready = false;
+  bool _forking = false;
+  bool _historyLoaded = false;
+  int _openId = 0;
   bool _hasText = false;
   String? _error;
   StreamSubscription<Map<String, dynamic>>? _notifSub;
@@ -472,46 +477,134 @@ class _ChatPageState extends State<ChatPage> {
 
   /// Загружает чат: при открытии и заново после каждого переподключения.
   Future<void> _open() async {
-    final generation = _generation;
+    final request = ++_openId;
+    final threadId = _threadId;
+    bool current() => mounted && request == _openId && threadId == _threadId;
     setState(() {
       _ready = false;
       _error = null;
     });
     try {
       if (!_persisted) {
-        final id = await widget.client.startThread(widget.cwd, model: widget.newChatModel);
-        if (!mounted || generation != _generation) return;
+        final id = await widget.client.startThread(widget.cwd,
+            model: widget.newChatModel, provider: widget.newChatProvider);
+        if (!current()) return;
         setState(() {
           _threadId = id;
           _ready = true;
         });
         return;
       }
-      final threadId = _threadId;
-      await widget.client.resumeThread(threadId, provider: _provider);
-      if (!mounted || generation != _generation || threadId != _threadId) return;
+      // Reading history must not depend on obtaining an exclusive writer.
       final thread = await widget.client.readThread(threadId);
-      if (!mounted || generation != _generation || threadId != _threadId) {
-        return;
-      }
+      if (!current()) return;
+      final recorded = thread['modelProvider'];
       setState(() {
         _log.load(thread);
-        _ready = true;
+        _historyLoaded = true;
+        if (recorded is String && recorded.isNotEmpty) _provider ??= recorded;
       });
       _scrollDown();
-    } catch (e) {
-      if (mounted && generation == _generation) {
-        setState(() => _error = e.toString());
+      if (recorded is String && recorded != _provider) {
+        throw const CodexRpcException('Провайдер истории изменился');
       }
+      await widget.client.resumeThread(threadId, provider: _provider);
+      if (current()) setState(() => _ready = true);
+    } catch (e) {
+      if (!current()) return;
+      final message = e.toString();
+      setState(() {
+        _error = message.contains('active writer')
+            ? 'Чат занят в другом сеансе. Закройте его там или продолжите в копии.'
+            : message.contains('no longer configured')
+                ? 'Провайдер ${_provider ?? ''} не настроен на сервере.'
+                : message;
+      });
+    }
+  }
+
+  Future<void> _fork() async {
+    if (_forking || !widget.keeper.online) return;
+    final source = _threadId;
+    final generation = _generation;
+    bool current() => mounted && generation == _generation && source == _threadId;
+    setState(() => _forking = true);
+    try {
+      final ids = await widget.client.listProviders();
+      if (!current()) return;
+      if (ids.isEmpty) throw const CodexRpcException('Нет доступных провайдеров');
+      final provider = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+          const ListTile(title: Text('Провайдер для копии')),
+          for (final id in ids) ListTile(
+            title: Text(id),
+            subtitle: id == _provider ? const Text('Исходный провайдер') : null,
+            onTap: () => Navigator.pop(ctx, id),
+          ),
+        ])),
+      );
+      if (provider == null || !current()) return;
+      final model = provider == widget.newChatProvider ? widget.newChatModel : null;
+      final confirmed = await showDialog<bool>(context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Продолжить в копии?'),
+          scrollable: true,
+          content: Text('Исходный чат останется без изменений. История копии '
+              'может быть передана провайдеру $provider. Модель: '
+              '${model ?? 'определяется сервером'}. Возможна оплата запросов.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Создать копию')),
+          ],
+        ),
+      );
+      if (confirmed != true || !current() || !widget.keeper.online) return;
+      final id = await widget.client.forkThread(source, provider, model: model);
+      if (!current()) return;
+      setState(() {
+        _openId++;
+        _threadId = id;
+        _title = 'Копия · $_title';
+        _provider = provider;
+        _persisted = true;
+        _historyLoaded = false;
+        _ready = false;
+        _error = null;
+        _log = ChatLog();
+      });
+      try {
+        final thread = await widget.client.readThread(id);
+        if (!mounted || _threadId != id || generation != _generation) return;
+        setState(() {
+          _log.load(thread);
+          _historyLoaded = true;
+          _ready = true;
+        });
+        _scrollDown();
+      } catch (e) {
+        if (mounted && _threadId == id && generation == _generation) {
+          setState(() => _error = 'Копия создана, но не загружена: $e');
+        }
+      }
+    } catch (e) {
+      if (current()) _snack('Не удалось создать копию: $e');
+    } finally {
+      if (mounted) setState(() => _forking = false);
     }
   }
 
   Future<void> _newChat() async {
     try {
-      final id = await widget.client.startThread(widget.cwd, model: widget.newChatModel);
+      final id = await widget.client.startThread(widget.cwd,
+            model: widget.newChatModel, provider: widget.newChatProvider);
       if (!mounted) return;
       setState(() {
-        _provider = null;
+        _openId++;
+        _historyLoaded = false;
+        _provider = widget.newChatProvider;
         _log = ChatLog();
         _threadId = id;
         _title = 'Новый чат';
@@ -556,7 +649,7 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _sendText(String raw) async {
     final text = raw.trim();
     if (text.isEmpty || _log.turnActive) return;
-    if (!_ready || !widget.keeper.online) {
+    if (!_ready || _forking || !widget.keeper.online) {
       _snack('Нет связи с чатом, сообщение не отправлено');
       return;
     }
@@ -830,7 +923,12 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: TitlePill(_title)),
+      appBar: AppBar(title: TitlePill(_title), actions: [
+        if (_historyLoaded && widget.keeper.online)
+          IconButton(icon: const Icon(Icons.copy_all_outlined),
+              tooltip: 'Продолжить в копии',
+              onPressed: _forking || (!_ready && _error == null) ? null : _fork),
+      ]),
       body: Column(
         children: [
           ConnectionBanner(widget.keeper),
@@ -838,10 +936,11 @@ class _ChatPageState extends State<ChatPage> {
             Material(
               color: _danger,
               child: ListTile(
-                title: Text('Ошибка открытия чата: $_error',
+                title: Text('${_historyLoaded ? 'Только чтение' : 'Ошибка открытия чата'}: $_error',
+                    maxLines: 4, overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: _white)),
                 trailing: TextButton(
-                  onPressed: () => unawaited(_open()),
+                  onPressed: _forking ? null : () => unawaited(_open()),
                   child: const Text('Повторить',
                       style: TextStyle(color: _white)),
                 ),
@@ -853,7 +952,7 @@ class _ChatPageState extends State<ChatPage> {
               child:
                   Text(_log.notice!, style: const TextStyle(color: _muted)),
             ),
-          if (_log.turnActive || (!_ready && _error == null))
+          if (_forking || (_ready && _log.turnActive) || (!_ready && _error == null))
             const LinearProgressIndicator(
                 color: _accent, backgroundColor: _line),
           Expanded(
@@ -866,7 +965,13 @@ class _ChatPageState extends State<ChatPage> {
                     itemBuilder: (context, i) => _bubble(_log.entries[i]),
                   ),
           ),
-          _composer(),
+          if (_ready && !_forking) _composer(),
+          if (_error != null && _historyLoaded && widget.keeper.online)
+            SafeArea(top: false, child: FilledButton.icon(
+              onPressed: _forking ? null : _fork,
+              icon: const Icon(Icons.copy_all_outlined),
+              label: const Text('Продолжить в копии'),
+            )),
         ],
       ),
     );

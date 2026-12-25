@@ -12,6 +12,8 @@ class FakeClient extends CodexClient {
   Map<String, dynamic>? lastTurn;
   Map<String, dynamic>? lastStart;
   bool loop = false;
+  String? resumeFailure;
+  Map<String, dynamic>? lastFork;
   bool failTurns = false;
   bool customProvider = false;
 
@@ -46,6 +48,23 @@ class FakeClient extends CodexClient {
         if (first || loop) 'nextCursor': 'next',
       };
     }
+    if (method == 'modelProvider/list') {
+      return {'data': [{'id': 'fcc'}, {'id': 'custom'}]};
+    }
+    if (method == 'thread/read') {
+      return {'thread': {'id': params['threadId'], 'turns': [
+        {'id': 'turn', 'status': 'completed', 'items': [
+          {'type': 'agentMessage', 'id': 'item', 'text': 'История доступна'},
+        ]},
+      ]}};
+    }
+    if (method == 'thread/resume' && resumeFailure != null) {
+      throw CodexRpcException(resumeFailure!);
+    }
+    if (method == 'thread/fork') {
+      lastFork = params;
+      return {'modelProvider': params['modelProvider'], 'thread': {'id': 'copy'}};
+    }
     if (method == 'fs/readFile') {
       expect(params['path'], endsWith('/run/fcc-models.json'));
       return {'dataBase64': base64Encode(utf8.encode(jsonEncode({
@@ -59,6 +78,7 @@ class FakeClient extends CodexClient {
       lastStart = params;
       return {
         'thread': {'id': 'new'},
+        'modelProvider': params['modelProvider'],
       };
     }
     if (method == 'turn/start') {
@@ -93,6 +113,35 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  for (final failure in ['active writer', 'no longer configured']) {
+    testWidgets('чтение и подтверждение копии: $failure', (tester) async {
+      final client = FakeClient()..resumeFailure = failure;
+      final keeper = ConnectionKeeper(client);
+      await keeper.connect('ws://x', 't');
+      addTearDown(keeper.dispose);
+      await tester.pumpWidget(MaterialApp(home: ChatPage(client: client,
+        keeper: keeper, threadId: 'original', title: 'Чат', originalProvider: 'fcc')));
+      await tester.pumpAndSettle();
+      expect(find.text('История доступна'), findsOneWidget);
+      expect(find.textContaining('Только чтение'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      for (final confirm in [false, true]) {
+        await tester.tap(find.text('Продолжить в копии'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('custom'));
+        await tester.pumpAndSettle();
+        expect(client.lastFork, isNull);
+        await tester.tap(find.text(confirm ? 'Создать копию' : 'Отмена'));
+        await tester.pumpAndSettle();
+      }
+      expect(client.lastFork?['modelProvider'], 'custom');
+      expect(client.lastFork?['threadId'], 'original');
+      expect(client.lastTurn, isNull);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('Копия · Чат'), findsOneWidget);
+    });
+  }
+
   test('пагинация всех провайдеров без дублей и зацикливания', () async {
     final client = FakeClient();
     final rows = await client.listThreads();
@@ -130,6 +179,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Новый чат'));
     await tester.pumpAndSettle();
+    expect(client.lastStart?['modelProvider'], 'fcc');
     expect(client.lastStart?['model'], 'vendor/example:free');
     expect(client.calls, isNot(contains('thread/resume')));
   });

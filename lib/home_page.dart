@@ -27,10 +27,29 @@ class _HomePageState extends State<HomePage> {
   final _favorites = <String>{};
   bool _onlyFavorites = false;
   bool _onlyFree = false;
-  bool _fcc = true;
+  List<String> _providers = [];
+  String? _catalogProvider;
+  String? _chosenProvider;
+
+  Future<void> _refreshProviders(int id) async {
+    try {
+      final ids = await widget.client.listProviders();
+      if (!mounted || id != _refreshId) return;
+      setState(() {
+        _providers = ids;
+        if (_catalogProvider == null && ids.contains('fcc') && _catalog == null) {
+          _catalogProvider = 'fcc';
+          _catalog = _tab == 2 ? _loadCatalog() : null;
+        }
+      });
+    } on Exception {
+      // Older servers still support the default catalog and thread history.
+    }
+  }
 
   Future<List<Map<String, dynamic>>> _loadCatalog() =>
-      _fcc ? widget.client.listFccModels() : widget.client.listModels();
+      _catalogProvider == 'fcc' ? widget.client.listFccModels()
+          : widget.client.listModels(provider: _catalogProvider);
 
   List<Map<String, dynamic>> _threads = <Map<String, dynamic>>[];
   bool _loading = true;
@@ -77,6 +96,7 @@ class _HomePageState extends State<HomePage> {
     if (!mounted || !widget.keeper.online) return;
     final id = ++_refreshId;
     unawaited(_checkAccount(id));
+    unawaited(_refreshProviders(id));
     setState(() {
       _loading = true;
       _error = null;
@@ -109,7 +129,8 @@ class _HomePageState extends State<HomePage> {
           cwd: widget.cwd,
           resume: resume,
           newChatModel: _model,
-          originalProvider: provider,
+          newChatProvider: _chosenProvider,
+          originalProvider: resume ? provider : _chosenProvider,
         ),
       ),
     );
@@ -120,7 +141,7 @@ class _HomePageState extends State<HomePage> {
     if (_creating || !widget.keeper.online) return;
     setState(() => _creating = true);
     try {
-      final id = await widget.client.startThread(widget.cwd, model: _model);
+      final id = await widget.client.startThread(widget.cwd, model: _model, provider: _chosenProvider);
       if (!mounted) return;
       await _openChat(id, 'Новый чат', resume: false);
     } catch (e) {
@@ -195,7 +216,7 @@ class _HomePageState extends State<HomePage> {
       ListTile(
         leading: const Icon(Icons.memory),
         title: const Text('Модель для новых чатов'),
-        subtitle: Text(_model ?? 'По умолчанию на сервере'),
+        subtitle: Text(_model == null ? 'По умолчанию на сервере' : '${_chosenProvider ?? 'Сервер'} · $_model'),
         trailing: const Icon(Icons.expand_more),
         onTap: () => _selectTab(2),
       ),
@@ -225,12 +246,13 @@ class _HomePageState extends State<HomePage> {
       );
 
   Future<void> _choose(String? model) async {
+    final provider = _catalogProvider;
     if (model != null) {
       final confirmed = await showDialog<bool>(context: context,
         builder: (context) => AlertDialog(
           title: const Text('Модель для новых чатов'),
           scrollable: true,
-          content: Text('$model\n\nСтоимость и доступность не проверены. '
+          content: Text('${provider ?? 'Сервер'} · $model\n\nСтоимость и доступность не проверены. '
               'Запросы могут быть платными. История старых чатов не переносится.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false),
@@ -243,15 +265,16 @@ class _HomePageState extends State<HomePage> {
       if (!mounted || confirmed != true) return;
     }
     setState(() {
+      _chosenProvider = model == null ? null : provider;
       _model = model;
       _tab = 0;
     });
   }
 
-  void _switchCatalog(bool fcc) {
-    if (_fcc == fcc) return;
+  void _switchCatalog(String? provider) {
+    if (_catalogProvider == provider) return;
     setState(() {
-      _fcc = fcc;
+      _catalogProvider = provider;
       _catalog = widget.keeper.online ? _loadCatalog() : null;
     });
   }
@@ -259,12 +282,12 @@ class _HomePageState extends State<HomePage> {
   Widget _models() => Column(children: [
     _search('Найти модель', _modelQuery, (v) => setState(() => _modelQuery = v)),
     SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [
-      ChoiceChip(label: Text(_fcc ? 'FCC · снимок' : 'FCC'), selected: _fcc,
-        onSelected: (_) => _switchCatalog(true)),
-      const SizedBox(width: 6),
-      ChoiceChip(label: const Text('Codex'), selected: !_fcc,
-        onSelected: (_) => _switchCatalog(false)),
-      const SizedBox(width: 6),
+      for (final id in <String?>[..._providers, null]) ...[
+        ChoiceChip(label: Text(id == 'fcc' ? 'FCC · снимок' : id ?? 'Сервер'),
+          selected: _catalogProvider == id,
+          onSelected: (_) => _switchCatalog(id)),
+        const SizedBox(width: 6),
+      ],
       FilterChip(label: const Text(':free'), selected: _onlyFree,
         onSelected: (v) => setState(() => _onlyFree = v)),
       const SizedBox(width: 6),
@@ -284,7 +307,7 @@ class _HomePageState extends State<HomePage> {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
-          return Text(_fcc ? 'Снимок FCC недоступен. Выберите каталог Codex или обновите снимок на сервере.'
+          return Text(_catalogProvider == 'fcc' ? 'Снимок FCC недоступен. Выберите другой каталог или обновите снимок на сервере.'
               : 'Каталог недоступен. Обновите список.');
         }
         final query = _modelQuery.trim().toLowerCase();
@@ -347,7 +370,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.1')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.2')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);

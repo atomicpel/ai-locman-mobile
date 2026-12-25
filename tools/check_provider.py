@@ -23,6 +23,9 @@ class ProviderTest(unittest.TestCase):
                            LOCMAN_MODEL="test-model", LOCMAN_PROVIDER_URL=url)
                 if url.startswith("https:"):
                     env["LOCMAN_PROVIDER_KEY"] = "dummy-not-a-key"
+                else:
+                    self.assertNotIn("model_providers.fcc.", str(command(env)))
+                    env["LOCMAN_FCC_ALIAS"] = "1"
                 args = command(env)
                 self.assertNotIn("dummy-not-a-key", str(args))
                 self.assertIn("ws://127.0.0.1:4577", args)
@@ -45,7 +48,8 @@ class ProviderTest(unittest.TestCase):
                             self.fail(f"No response to {method}")
 
                         rpc(1, "initialize", {"clientInfo": {
-                            "name": "ai-locman-mobile", "version": "1.2.1"}})
+                            "name": "ai-locman-mobile", "version": "2.0.0"},
+                            "capabilities": {"experimentalApi": True}})
                         print(json.dumps({"method": "initialized"}),
                               file=proc.stdin, flush=True)
                         account = rpc(2, "account/read", {"refreshToken": False})
@@ -59,6 +63,14 @@ class ProviderTest(unittest.TestCase):
                                      "personality": "none", "ephemeral": True})
                         self.assertTrue(thread["thread"]["id"])
                         self.assertEqual(thread["modelProvider"], "locman")
+                        providers = rpc(6, "modelProvider/list", {})
+                        self.assertEqual(providers["defaultProviderId"], "locman")
+                        ids = {row["id"] for row in providers["data"]}
+                        self.assertEqual("fcc" in ids, "LOCMAN_FCC_ALIAS" in env)
+                        if "fcc" in ids:
+                            fcc = rpc(7, "thread/start", {"cwd": home,
+                                "modelProvider": "fcc", "ephemeral": True})
+                            self.assertEqual(fcc["modelProvider"], "fcc")
                     finally:
                         try:
                             proc.communicate(timeout=3)
