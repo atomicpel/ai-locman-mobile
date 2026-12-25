@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'agent_descriptions.dart';
 import 'approvals.dart';
+import 'skill_descriptions.dart';
 
 export 'approvals.dart';
 
@@ -616,7 +618,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.2',
+            'version': '2.0.0-dev.5',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -914,15 +916,52 @@ class CodexClient {
     return <String, dynamic>{};
   }
 
+  Future<List<Capability>> capabilities(String cwd, {required bool agents}) async {
+    final result = await request(agents ? 'fs/readDirectory' : 'skills/list',
+        agents ? {'path': Capability.directory} : {'cwds': [cwd], 'forceReload': true},
+        timeout: const Duration(seconds: 15));
+    final data = result[agents ? 'entries' : 'data'];
+    if (data is! List) throw const CodexRpcException('Нет каталога');
+    final choices = <Capability>[];
+    for (final entry in data.whereType<Map>()) {
+      if (agents) {
+        final file = entry['fileName'];
+        if (entry['isFile'] == true && file is String &&
+            RegExp(r'^[a-zA-Z0-9_-]+\.(md|toml)$').hasMatch(file) && file != 'README.md') {
+          choices.add(Capability(file.split('.').first,
+              '${Capability.directory}/$file',
+              file.endsWith('.toml') ? 'Роль Codex' : 'Профиль для делегирования', true));
+        }
+      } else {
+        final skills = entry['skills'];
+        if (skills is! List) continue;
+        for (final skill in skills.whereType<Map>()) {
+          final name = skill['name'];
+          final path = skill['path'];
+          if (skill['enabled'] == true && name is String && path is String) {
+            choices.add(Capability(name, path, skill['description']?.toString() ?? '', false));
+          }
+        }
+      }
+    }
+    return choices..sort((left, right) => left.name.compareTo(right.name));
+  }
+
   /// Запускает ход и возвращает его id. По [clientMessageId] чат узнаёт своё
   /// сообщение, когда сервер пришлёт его обратно.
   Future<String?> startTurn(
-      String threadId, String text, String clientMessageId) async {
+      String threadId, String text, String clientMessageId,
+      {List<Capability> choices = const []}) async {
     final res = await request('turn/start', <String, dynamic>{
       'threadId': threadId,
       'clientUserMessageId': clientMessageId,
+      'approvalPolicy': 'on-request',
+      'approvalsReviewer': 'user',
       'input': <Map<String, dynamic>>[
         <String, dynamic>{'type': 'text', 'text': text},
+        for (final choice in choices)
+          if (!choice.agent)
+            {'type': 'skill', 'name': choice.name, 'path': choice.path},
       ],
     });
     final turn = res['turn'];
@@ -943,5 +982,27 @@ class CodexClient {
     _reset();
     // Не ждём: на мёртвой сети закрытие сокета может тянуться секундами.
     if (ws != null) unawaited(ws.close().catchError((_) {}));
+  }
+}
+
+class Capability {
+  static const directory = '/root/.codex/agents';
+  final String name;
+  final String path;
+  final String description;
+  final bool agent;
+
+  const Capability(this.name, this.path, this.description, this.agent);
+
+  String get descriptionRu {
+    final catalog = agent ? agentDescriptions : skillDescriptions;
+    return catalog[name] ?? (description.trim().isEmpty
+        ? 'Описание пока не добавлено.' : description);
+  }
+
+  String get instruction {
+    if (!agent) return 'Примени навык \$$name.';
+    final role = path.endsWith('.toml') ? 'с ролью $name' : 'по профилю $path';
+    return 'Делегируй часть задачи отдельному агенту $role. Если это невозможно, сообщи об этом.';
   }
 }

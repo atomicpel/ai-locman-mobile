@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeClient extends CodexClient {
+  int cpuReads = 0;
   final calls = <String>[];
   Map<String, dynamic>? lastTurn;
   Map<String, dynamic>? lastStart;
@@ -28,6 +29,22 @@ class FakeClient extends CodexClient {
       String method, Map<String, dynamic> params,
       {Duration timeout = const Duration(seconds: 120)}) async {
     calls.add(method);
+    if (method == 'skills/list') {
+      return {'data': [{'skills': [
+        {'enabled': true, 'name': 'api-design', 'path': '/design/SKILL.md',
+          'description': 'Design API endpoints'},
+        {'enabled': true, 'name': 'custom', 'path': '/custom/SKILL.md',
+          'description': 'Описание с сервера'},
+        {'enabled': false, 'name': 'disabled', 'path': '/disabled/SKILL.md'},
+      ]}]};
+    }
+    if (method == 'fs/readDirectory') {
+      return {'entries': [
+        {'fileName': 'architect.md', 'isFile': true},
+        {'fileName': 'reviewer.toml', 'isFile': true},
+        {'fileName': '../bad.md', 'isFile': true},
+      ]};
+    }
     if (method == 'account/read') {
       return {
         'requiresOpenaiAuth': !customProvider,
@@ -66,6 +83,15 @@ class FakeClient extends CodexClient {
       return {'modelProvider': params['modelProvider'], 'thread': {'id': 'copy'}};
     }
     if (method == 'fs/readFile') {
+      final sample = switch (params['path']) {
+        '/proc/stat' => cpuReads++ == 0 ? 'cpu  10 0 0 90 0 0 0 0 0 0'
+            : 'cpu  35 0 0 155 10 0 0 0 5 0',
+        '/proc/meminfo' => 'MemTotal: 2048000 kB\nMemAvailable: 512000 kB',
+        '/proc/uptime' => '90060.00 12.01',
+        '/proc/loadavg' => '0.12 0.34 0.56 1/200 42',
+        _ => null,
+      };
+      if (sample != null) return {'dataBase64': base64Encode(utf8.encode(sample))};
       expect(params['path'], endsWith('/run/fcc-models.json'));
       return {'dataBase64': base64Encode(utf8.encode(jsonEncode({
         'vendor/example:free': 'Пример FCC', 'vendor/other': 'Другой',
@@ -113,6 +139,159 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Сервер: метрики Linux обновляются только на вкладке', (tester) async {
+    final client = FakeClient()..customProvider = true;
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    await tester.pumpWidget(MaterialApp(home: HomePage(client: client,
+        keeper: keeper, cwd: '/root', serverUrl: 'ws://x', onDisconnect: () {})));
+    await tester.pumpAndSettle();
+    expect(client.cpuReads, 0);
+    await tester.tap(find.text('Сервер'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('25%'), findsOneWidget);
+    expect(find.text('1500 из 2000 МиБ (75%)'), findsOneWidget);
+    expect(find.text('0.12 / 0.34 / 0.56'), findsOneWidget);
+    expect(find.text('1 д 1 ч 1 мин'), findsOneWidget);
+    await tester.tap(find.text('Главная'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    expect(client.cpuReads, 2);
+  });
+
+  testWidgets('GitHub готовит черновик и запрашивает подтверждение у пользователя', (tester) async {
+    final client = await openChat(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Push в GitHub'));
+    await tester.pumpAndSettle();
+    expect(client.lastTurn, isNull);
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    final turn = client.lastTurn!;
+    expect(turn['approvalPolicy'], 'on-request');
+    expect(turn['approvalsReviewer'], 'user');
+    expect(turn.containsKey('sandboxPolicy'), isFalse);
+    expect(turn['input'].first['text'], contains('require_escalated'));
+  });
+
+  testWidgets('автоподбор виден до ответа и не имитирует запуск агента', (tester) async {
+    final client = await openChat(tester);
+    client.notify('turn/started', {'threadId': 't1', 'turn': {'id': 'turn'}});
+    void delta(String text) => client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'selection', 'delta': text});
+    delta('Выбор: навык dart-flutter-');
+    await tester.pump();
+    delta('patterns — Проверю экран.\nВыбор: агент reviewer — Проверит правку.');
+    await tester.pump();
+    expect(find.text('навык · dart-flutter-patterns'), findsOneWidget);
+    expect(find.text('Проверю экран.'), findsOneWidget);
+    expect(find.text('агент · reviewer'), findsOneWidget);
+    expect(find.textContaining('Запуск агента'), findsNothing);
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'collabAgentToolCall', 'id': 'spawn', 'tool': 'spawnAgent',
+      'status': 'completed', 'receiverThreadIds': ['child'],
+    }});
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'agentMessage', 'id': 'result',
+      'text': 'Выбор: инструмент Git — Сверю изменения.\n\nПроверка закончена.',
+    }});
+    client.notify('turn/completed', {'threadId': 't1',
+      'turn': {'id': 'turn', 'status': 'completed'}});
+    await tester.pumpAndSettle();
+    expect(find.text('Что выбрано и зачем'), findsOneWidget);
+    expect(find.text('инструмент · Git'), findsOneWidget);
+    expect(find.text('Запуск агента · завершено'), findsOneWidget);
+    expect(find.text('Проверка закончена.'), findsOneWidget);
+  });
+
+  testWidgets('ответ свёрнут во время генерации, короткий итог виден', (tester) async {
+    final client = await openChat(tester);
+    client.notify('turn/started', {'threadId': 't1', 'turn': {'id': 'turn'}});
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'progress', 'delta': 'Проверяю файлы'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Проверяю файлы'), findsNothing);
+    await tester.tap(find.text('Модель отвечает…'));
+    await tester.pump();
+    expect(find.text('Проверяю файлы'), findsOneWidget);
+    await tester.tap(find.text('Свернуть'));
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'result', 'delta': 'Готово'});
+    client.notify('turn/completed', {'threadId': 't1',
+      'turn': {'id': 'turn', 'status': 'completed'}});
+    await tester.pumpAndSettle();
+    expect(find.text('Ход работы'), findsOneWidget);
+    expect(find.text('Проверяю файлы'), findsNothing);
+    expect(find.text('Готово'), findsOneWidget);
+  });
+
+  testWidgets('длинный ответ раскрывается и сворачивается', (tester) async {
+    final client = await openChat(tester);
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'commandExecution', 'id': 'cmd', 'command': 'status',
+      'aggregatedOutput': 'Длинный журнал', 'exitCode': 0,
+    }});
+    final text = List.filled(6, 'Строка').join('\n');
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'answer', 'delta': text});
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text(text)).maxLines, 3);
+    await tester.tap(find.text('Читать полностью'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectableText), findsOneWidget);
+    expect(find.textContaining('Длинный журнал'), findsNothing);
+    expect(find.text('Ход работы'), findsOneWidget);
+    await tester.tap(find.text('Свернуть'));
+    await tester.pumpAndSettle();
+    expect(find.text('Читать полностью'), findsOneWidget);
+  });
+
+  testWidgets('выбор агента и навыка не отправляет запрос до подтверждения', (tester) async {
+    final client = await openChat(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты и навыки'));
+    await tester.pumpAndSettle();
+    expect(find.text('disabled'), findsNothing);
+    expect(find.text('Описание с сервера'), findsOneWidget);
+    expect(find.textContaining('Проектирует адреса'), findsOneWidget);
+    final search = find.byType(TextField).last;
+    await tester.enterText(search, 'ПАРАМЕТРЫ');
+    await tester.pumpAndSettle();
+    expect(find.text('custom'), findsNothing);
+    await tester.tap(find.text('api-design'));
+    await tester.enterText(search, '');
+    await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    await tester.enterText(search, 'архитектуру');
+    await tester.pumpAndSettle();
+    expect(find.text('reviewer'), findsNothing);
+    expect(find.textContaining('архитектуру системы'), findsOneWidget);
+    await tester.tap(find.text('architect'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('К сообщению (2)'));
+    await tester.pumpAndSettle();
+    expect(client.lastTurn, isNull);
+    await tester.enterText(find.byType(TextField), 'Проверь проект');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    final input = client.lastTurn!['input'] as List;
+    expect(input.first['text'], contains('/root/.codex/agents/architect.md'));
+    expect(input.last, {'type': 'skill', 'name': 'api-design', 'path': '/design/SKILL.md'});
+    expect(find.byType(InputChip), findsNothing);
+  });
+
   for (final failure in ['active writer', 'no longer configured']) {
     testWidgets('чтение и подтверждение копии: $failure', (tester) async {
       final client = FakeClient()..resumeFailure = failure;

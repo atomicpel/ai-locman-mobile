@@ -21,6 +21,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int _tab = 0;
+  int _metricsRefresh = 0;
   String? _model;
   String _modelQuery = '';
   Future<List<Map<String, dynamic>>>? _catalog;
@@ -357,6 +358,8 @@ class _HomePageState extends State<HomePage> {
         return _models();
       case 3:
         return ListView(children: [
+          if (widget.keeper.online)
+            ServerMetrics(widget.client, key: ValueKey((_generation, _metricsRefresh))),
           ListTile(leading: const Icon(Icons.dns_outlined),
             title: const Text('Подключение'), subtitle: Text(widget.serverUrl)),
           ListTile(leading: const Icon(Icons.folder_outlined),
@@ -370,7 +373,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.2')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.5')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);
@@ -385,7 +388,7 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       appBar: AppBar(
         centerTitle: false,
-        title: Text(const ['AI Лоцман', 'История', 'Каталог', 'Подключение', 'Настройки'][_tab]),
+        title: Text(const ['AI Лоцман', 'История', 'Каталог', 'Сервер', 'Настройки'][_tab]),
         actions: [
           if (_tab == 1) IconButton(tooltip: 'Новый чат', icon: const Icon(Icons.add),
             onPressed: online && !_creating ? _newChat : null),
@@ -396,6 +399,7 @@ class _HomePageState extends State<HomePage> {
               if (_tab == 2) {
                 setState(() => _catalog = _loadCatalog());
               } else {
+                if (_tab == 3) _metricsRefresh++;
                 unawaited(_refresh());
               }
             }),

@@ -7,9 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'chat_log.dart';
 import 'codex_client.dart';
 import 'connection_keeper.dart';
+import 'server_metrics.dart';
 
 part 'approval_sheet.dart';
+part 'chat_spoiler.dart';
 part 'home_page.dart';
+part 'capability_picker.dart';
 
 const _defaultUrl = 'wss://chat.example.com';
 const _defaultCwd = '/root';
@@ -424,8 +427,11 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
+  final _choices = <Capability>[];
+  late String _skillCwd = widget.cwd;
   final _scroll = ScrollController();
   var _log = ChatLog();
+  final _expandedReplies = <(int, bool)>{};
   late String _threadId = widget.threadId;
   late String? _provider = widget.originalProvider;
   late String _title = widget.title;
@@ -501,6 +507,7 @@ class _ChatPageState extends State<ChatPage> {
       final recorded = thread['modelProvider'];
       setState(() {
         _log.load(thread);
+        _skillCwd = thread['cwd'] is String ? thread['cwd'] as String : widget.cwd;
         _historyLoaded = true;
         if (recorded is String && recorded.isNotEmpty) _provider ??= recorded;
       });
@@ -573,6 +580,7 @@ class _ChatPageState extends State<ChatPage> {
         _historyLoaded = false;
         _ready = false;
         _error = null;
+        _expandedReplies.clear();
         _log = ChatLog();
       });
       try {
@@ -605,8 +613,11 @@ class _ChatPageState extends State<ChatPage> {
         _openId++;
         _historyLoaded = false;
         _provider = widget.newChatProvider;
+        _expandedReplies.clear();
         _log = ChatLog();
         _threadId = id;
+        _choices.clear();
+        _skillCwd = widget.cwd;
         _title = 'Новый чат';
         _persisted = false;
         _ready = true;
@@ -630,7 +641,9 @@ class _ChatPageState extends State<ChatPage> {
     if (_log.apply(
         msg['method'].toString(), Map<String, dynamic>.from(params))) {
       setState(() {});
-      _scrollDown();
+      if (!_scroll.hasClients || _scroll.position.extentAfter < 72) {
+        _scrollDown();
+      }
     }
   }
 
@@ -656,20 +669,33 @@ class _ChatPageState extends State<ChatPage> {
     final log = _log;
     final clientId =
         'm-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 32)}';
+    final choices = _choices.toList();
+    final message = [
+      for (final choice in choices) choice.instruction,
+      text,
+      if (RegExp(r'push|пуш|github|гитхаб', caseSensitive: false).hasMatch(text))
+        'Если для запрошенной Git-операции нужны запись или сеть, запроси '
+            'подтверждение конкретной команды через exec_command с '
+            'sandbox_permissions=require_escalated. При отказе остановись.',
+    ].join('\n');
     if (_input.text.trim() == text) _input.clear();
     setState(() {
-      log.addLocalUser(text, clientId);
+      _choices.clear();
+      log.addLocalUser(message, clientId);
       _persisted = true;
     });
     _scrollDown();
     try {
-      final turnId = await widget.client.startTurn(_threadId, text, clientId);
+      final turnId = await widget.client.startTurn(_threadId, message, clientId, choices: choices);
       if (mounted) setState(() => log.turnAccepted(turnId));
     } catch (e) {
       if (!mounted || !identical(log, _log)) return;
       if (!log.failLocalUser(clientId)) return;
       setState(() {});
-      if (_input.text.isEmpty) _input.text = text;
+      if (_input.text.isEmpty && _choices.isEmpty) {
+        _input.text = text;
+        _choices.addAll(choices);
+      }
       _snack('Ошибка: $e');
     }
   }
@@ -686,8 +712,21 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _pickCapabilities() async {
+    final thread = _threadId;
+    final selected = await showModalBottomSheet<List<Capability>>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _CapabilityPicker(widget.client, _skillCwd, _choices),
+    );
+    if (!mounted || thread != _threadId || selected == null) return;
+    setState(() => _choices..clear()..addAll(selected));
+  }
+
   void _plusMenu() {
     showModalBottomSheet<void>(
+      isScrollControlled: true,
       context: context,
       backgroundColor: _white,
       shape: const RoundedRectangleBorder(
@@ -698,8 +737,31 @@ class _ChatPageState extends State<ChatPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
+              leading: const Icon(Icons.groups_outlined, color: _ink),
+              title: const Text('Агенты и навыки'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(_pickCapabilities());
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cloud_upload_outlined, color: _ink),
+              title: const Text('Push в GitHub'),
+              subtitle: const Text('Подготовить сообщение'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                final draft = _input.text.trimRight();
+                _input.text = [
+                  if (draft.isNotEmpty) draft,
+                  'Проверь репозиторий, remote и ветку. Если цель неясна, уточни. '
+                      'Отправь готовые коммиты текущей ветки в GitHub через git push '
+                      'без force. Не добавляй файлы автоматически.',
+                ].join('\n');
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.folder_open_outlined, color: _ink),
-              title: Text('Рабочая папка: ${widget.cwd}'),
+              title: Text('Рабочая папка: $_skillCwd'),
               onTap: () => Navigator.of(ctx).pop(),
             ),
             ListTile(
@@ -713,6 +775,29 @@ class _ChatPageState extends State<ChatPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _conversation() {
+    final rows = _Reply.rows(_log);
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      itemCount: rows.length,
+      itemBuilder: (context, i) {
+        final row = rows[i];
+        if (row is ChatEntry) return _bubble(row);
+        void toggle((int, bool) key) => setState(() {
+          if (!_expandedReplies.add(key)) _expandedReplies.remove(key);
+        });
+        return _ReplyCard(
+          key: ValueKey('$_threadId:$i'), reply: row as _Reply, bubble: _bubble,
+          workOpen: _expandedReplies.contains((i, false)),
+          answerOpen: _expandedReplies.contains((i, true)),
+          toggleWork: () => toggle((i, false)),
+          toggleAnswer: () => toggle((i, true)),
+        );
+      },
     );
   }
 
@@ -731,6 +816,15 @@ class _ChatPageState extends State<ChatPage> {
             child: SelectableText(e.text,
                 style: const TextStyle(color: _ink, fontSize: 16)),
           ),
+        );
+      case EntryKind.agent:
+        return ExpansionTile(
+          key: PageStorageKey('$_threadId:${e.itemId}'),
+          leading: const Icon(Icons.groups_outlined),
+          title: Text(e.text),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          children: [SelectableText(e.output.isEmpty ? 'Подробностей пока нет' : e.output)],
         );
       case EntryKind.command:
         return Container(
@@ -958,13 +1052,23 @@ class _ChatPageState extends State<ChatPage> {
           Expanded(
             child: _log.entries.isEmpty
                 ? (_ready ? _emptyState() : const SizedBox.shrink())
-                : ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.only(top: 12, bottom: 12),
-                    itemCount: _log.entries.length,
-                    itemBuilder: (context, i) => _bubble(_log.entries[i]),
-                  ),
+                : _conversation(),
           ),
+          if (_ready && !_forking && _choices.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [
+                for (final choice in _choices)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: InputChip(
+                      avatar: Icon(choice.agent ? Icons.person_outline : Icons.extension_outlined),
+                      label: Text(choice.name),
+                      onDeleted: () => setState(() => _choices.remove(choice)),
+                    ),
+                  ),
+              ]),
+            ),
           if (_ready && !_forking) _composer(),
           if (_error != null && _historyLoaded && widget.keeper.online)
             SafeArea(top: false, child: FilledButton.icon(

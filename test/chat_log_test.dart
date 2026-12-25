@@ -11,6 +11,23 @@ Map<String, dynamic> userItem(String id, String? clientId, String text) => {
     };
 
 void main() {
+  test('события агентов обновляют одну карточку и сохраняют результат', () {
+    final log = ChatLog();
+    final item = <String, dynamic>{
+      'type': 'collabAgentToolCall', 'id': 'operation', 'tool': 'wait',
+      'status': 'inProgress', 'receiverThreadIds': ['child'],
+    };
+    log.apply('item/started', {'item': item});
+    expect(log.entries.single.text, contains('в работе'));
+    log.apply('item/completed', {'item': {
+      ...item, 'status': 'completed',
+      'agentsStates': {'child': {'status': 'completed', 'message': 'Готово'}},
+    }});
+    expect(log.entries.single.kind, EntryKind.agent);
+    expect(log.entries.single.text, contains('завершено'));
+    expect(log.entries.single.output, contains('Готово'));
+  });
+
   test('отказ клиента не путается с ошибкой ключа или лимитом', () {
     expect(describeTurnError({'message': '403 Forbidden: client_not_allowed'}),
         contains('не разрешает этот клиент'));
