@@ -71,7 +71,9 @@ class _CapabilityPickerState extends State<_CapabilityPicker> {
               }
               if (snapshot.hasError) {
                 return _status(TextButton(
-                  onPressed: () => setState(() => catalogs.remove(agents)),
+                  onPressed: () => setState(() {
+                    catalogs.remove(agents);
+                  }),
                   child: const Text('Каталог недоступен. Повторить'),
                 ));
               }
