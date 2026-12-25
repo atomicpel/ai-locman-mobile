@@ -150,6 +150,95 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
 
+  testWidgets('три быстрых открытия истории создают один экран', (tester) async {
+    final client = FakeClient()..customProvider = true;
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    await tester.pumpWidget(MaterialApp(home: HomePage(client: client,
+        keeper: keeper, cwd: '/root', serverUrl: 'ws://x', onDisconnect: () {})));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Чаты'));
+    await tester.pumpAndSettle();
+    final open = tester.widget<ListTile>(find.widgetWithText(ListTile, 'Первый')).onTap!;
+    open();
+    open();
+    open();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatPage, skipOffstage: false), findsOneWidget);
+    expect(client.calls.where((method) => method == 'thread/read'), hasLength(1));
+  });
+
+  testWidgets('повторное открытие выбора агентов не наслаивает окна', (tester) async {
+    final client = await openChat(tester);
+    await tester.pumpAndSettle();
+    final open = tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.groups_outlined)).onPressed!;
+    open();
+    open();
+    open();
+    await tester.pumpAndSettle();
+    expect(find.text('Агенты'), findsOneWidget);
+    expect(client.calls.where((method) => method == 'skills/list'), hasLength(1));
+  });
+
+  testWidgets('меню и каталог агентов не рисуются одновременно', (tester) async {
+    await openChat(tester);
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты и навыки'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.byType(BottomSheet).evaluate().length, lessThanOrEqualTo(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Агенты'), findsOneWidget);
+  });
+
+  testWidgets('агенты: узкий экран, клавиатура, смена вкладок и возврат', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 520);
+    addTearDown(tester.view.reset);
+    await openChat(tester);
+    await tester.tap(find.byTooltip('Выбрать агентов и навыки'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'arch');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 370);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('architect'), findsOneWidget);
+    await tester.tap(find.text('architect'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('К сообщению (1)'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsOneWidget);
+    expect(find.byType(ErrorWidget), findsNothing);
+  });
+
+  testWidgets('раскрытие события агента в чате и сводке при обновлении', (tester) async {
+    final client = await openChat(tester);
+    void event(String status) => client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'collabAgentToolCall', 'id': 'spawn', 'tool': 'spawnAgent',
+      'status': status, 'receiverThreadIds': ['child_1'],
+      'agentsStates': {'child_1': {'status': status, 'message': '**Проверка** завершена'}},
+    }});
+    event('inProgress');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ExpansionTile));
+    await tester.pump(const Duration(milliseconds: 50));
+    event('completed');
+    await tester.pumpAndSettle();
+    expect(find.byType(ExpansionTile), findsOneWidget);
+    await tester.tap(find.byTooltip('Сводка'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(ExpansionTile).last);
+    await tester.pumpAndSettle();
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('избранное сохраняется только на своём сервере', (tester) async {
     final client = FakeClient()..customProvider = true;
     final keeper = ConnectionKeeper(client);
