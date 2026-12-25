@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class FakeClient extends CodexClient {
   int cpuReads = 0;
   bool failLoad = false;
+  bool failAgents = false;
   final calls = <String>[];
   Map<String, dynamic>? lastTurn;
   Map<String, dynamic>? lastStart;
@@ -43,6 +44,7 @@ class FakeClient extends CodexClient {
       ]}]};
     }
     if (method == 'fs/readDirectory') {
+      if (failAgents) throw const CodexRpcException('Нет каталога');
       return {'entries': [
         {'fileName': 'architect.md', 'isFile': true},
         {'fileName': 'reviewer.toml', 'isFile': true},
@@ -215,6 +217,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(InputChip), findsOneWidget);
     expect(find.byType(ErrorWidget), findsNothing);
+  });
+
+  testWidgets('ошибка агентов: повторить, закрыть, снова открыть без дубликатов', (tester) async {
+    final client = await openChat(tester)..failAgents = true;
+    final open = find.byTooltip('Выбрать агентов и навыки');
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты'));
+    await tester.pumpAndSettle();
+    expect(find.text('Каталог недоступен. Повторить'), findsOneWidget);
+    client.failAgents = false;
+    await tester.tap(find.text('Каталог недоступен. Повторить'));
+    await tester.pumpAndSettle();
+    expect(find.text('architect'), findsOneWidget);
+    await tester.tap(find.byTooltip('Закрыть каталог'));
+    await tester.pumpAndSettle();
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(ErrorWidget), findsNothing);
+    expect(client.lastTurn, isNull);
   });
 
   testWidgets('раскрытие события агента в чате и сводке при обновлении', (tester) async {
@@ -738,6 +761,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.calls, ['thread/start']);
     expect(find.text('Новый чат'), findsOneWidget);
+  });
+
+  testWidgets('на узком экране при крупном шрифте доступен отказ', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 480);
+    addTearDown(tester.view.reset);
+    final client = FakeClient();
+    client.handleMessage(jsonEncode({
+      'id': 9, 'method': 'item/commandExecution/requestApproval',
+      'params': {'threadId': 't', 'command': 'pwd'},
+    }));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: MediaQuery(
+      data: const MediaQueryData(size: Size(320, 480), textScaler: TextScaler.linear(2)),
+      child: ApprovalSheet(client: client, request: client.pendingApprovals.single),
+    ))));
+    await tester.pump(const Duration(seconds: 1));
+    final decline = find.text('Запретить');
+    await tester.ensureVisible(decline);
+    await tester.pumpAndSettle();
+    expect(decline.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('панель закрывается, когда запрос решён в другом месте',

@@ -814,29 +814,48 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  bool _sheetOpen = false;
+
+  Future<Result?> _chatSheet<Result>(WidgetBuilder content, {bool handle = false}) async {
+    if (_sheetOpen || ModalRoute.of(context)?.isCurrent != true) return null;
+    _sheetOpen = true;
+    ModalRoute<dynamic>? sheetRoute;
+    try {
+      FocusScope.of(context).unfocus();
+      final result = await showModalBottomSheet<Result>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: handle,
+        backgroundColor: _white,
+        builder: (sheet) {
+          sheetRoute = ModalRoute.of(sheet);
+          return content(sheet);
+        },
+      );
+      await sheetRoute?.completed;
+      return result;
+    } finally {
+      _sheetOpen = false;
+    }
+  }
+
   Future<void> _pickCapabilities() async {
     final thread = _threadId;
-    final selected = await showModalBottomSheet<List<Capability>>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => _CapabilityPicker(widget.client, _skillCwd, _choices),
+    final selected = await _chatSheet<List<Capability>>(
+      (_) => _CapabilityPicker(widget.client, _skillCwd, _choices.toList()),
     );
     if (!mounted || thread != _threadId || selected == null) return;
     setState(() => _choices..clear()..addAll(selected));
   }
 
-  void _summary() {
+  Future<void> _summary() async {
     final steps = _log.entries.where((entry) => switch (entry.kind) {
       EntryKind.command || EntryKind.agent || EntryKind.error || EntryKind.system => true,
       _ => false,
     }).toList();
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => FractionallySizedBox(
+    await _chatSheet<void>(
+      (sheet) => FractionallySizedBox(
         heightFactor: .72,
         child: Column(children: [
           ListTile(
@@ -851,35 +870,27 @@ class _ChatPageState extends State<ChatPage> {
                 )),
         ]),
       ),
+      handle: true,
     );
   }
 
-  void _plusMenu() {
-    showModalBottomSheet<void>(
-      isScrollControlled: true,
-      context: context,
-      backgroundColor: _white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (ctx) => SafeArea(
+  Future<void> _plusMenu() async {
+    final thread = _threadId;
+    final action = await _chatSheet<VoidCallback>(
+      (ctx) => SafeArea(
         child: ListView(
           shrinkWrap: true,
           children: [
             ListTile(
               leading: const Icon(Icons.groups_outlined, color: _ink),
               title: const Text('Агенты и навыки'),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                unawaited(_pickCapabilities());
-              },
+              onTap: () => Navigator.of(ctx).pop<VoidCallback>(_pickCapabilities),
             ),
             ListTile(
               leading: const Icon(Icons.cloud_upload_outlined, color: _ink),
               title: const Text('Push в GitHub'),
               subtitle: const Text('Подготовить сообщение'),
-              onTap: () {
-                Navigator.of(ctx).pop();
+              onTap: () => Navigator.of(ctx).pop<VoidCallback>(() {
                 final draft = _input.text.trimRight();
                 _input.text = [
                   if (draft.isNotEmpty) draft,
@@ -887,7 +898,7 @@ class _ChatPageState extends State<ChatPage> {
                       'Отправь готовые коммиты текущей ветки в GitHub через git push '
                       'без force. Не добавляй файлы автоматически.',
                 ].join('\n');
-              },
+              }),
             ),
             ListTile(
               leading: const Icon(Icons.folder_open_outlined, color: _ink),
@@ -897,15 +908,13 @@ class _ChatPageState extends State<ChatPage> {
             ListTile(
               leading: const Icon(Icons.add_circle_outline, color: _ink),
               title: const Text('Новый чат'),
-              onTap: _log.turnActive ? null : () {
-                Navigator.of(ctx).pop();
-                unawaited(_newChat());
-              },
+              onTap: _log.turnActive ? null : () => Navigator.of(ctx).pop<VoidCallback>(_newChat),
             ),
           ],
         ),
       ),
     );
+    if (mounted && thread == _threadId) action?.call();
   }
 
   Widget _conversation() {

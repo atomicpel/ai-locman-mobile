@@ -618,7 +618,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.9',
+            'version': '2.0.0-dev.10',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },

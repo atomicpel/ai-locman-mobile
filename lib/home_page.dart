@@ -99,6 +99,7 @@ class _HomePageState extends State<HomePage> {
   bool _needsProviderSetup = false;
   int _refreshId = 0;
   bool _creating = false;
+  bool _chatOpen = false;
   final _draft = TextEditingController();
 
   Future<void> _checkAccount(int id) async {
@@ -166,10 +167,10 @@ class _HomePageState extends State<HomePage> {
     String? provider,
     String? prompt,
   }) async {
-    if (!widget.keeper.online) return;
+    if (!widget.keeper.online || _chatOpen || (resume && _creating) ||
+        ModalRoute.of(context)?.isCurrent != true) return;
     FocusScope.of(context).unfocus();
-    final route = Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final route = MaterialPageRoute<void>(
         builder: (_) => ChatPage(
           client: widget.client,
           keeper: widget.keeper,
@@ -183,17 +184,23 @@ class _HomePageState extends State<HomePage> {
           originalProvider: resume ? provider : _chosenProvider,
           drafts: _drafts,
         ),
-      ),
     );
-    if (!resume && prompt != null && _draft.text.trim() == prompt) {
-      _draft.clear();
+    _chatOpen = true;
+    try {
+      final result = Navigator.of(context).push(route);
+      if (!resume && prompt != null && _draft.text.trim() == prompt) {
+        _draft.clear();
+      }
+      await result;
+      await route.completed;
+    } finally {
+      _chatOpen = false;
     }
-    await route;
     unawaited(_refresh());
   }
 
   Future<void> _newChat({String? prompt}) async {
-    if (_creating || !widget.keeper.online) return;
+    if (_creating || _chatOpen || !widget.keeper.online) return;
     setState(() => _creating = true);
     try {
       final id = await widget.client.startThread(widget.cwd, model: _model, provider: _chosenProvider);
@@ -498,7 +505,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.9')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.10')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);

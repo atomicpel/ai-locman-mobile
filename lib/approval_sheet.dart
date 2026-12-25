@@ -112,9 +112,10 @@ class _ApprovalSheetState extends State<ApprovalSheet> {
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(999));
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-            24, 20, 24, 24 + MediaQuery.viewInsetsOf(context).bottom),
-        child: Column(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -122,11 +123,11 @@ class _ApprovalSheetState extends State<ApprovalSheet> {
               children: [
                 const LocmanMark(size: 18),
                 const SizedBox(width: 8),
-                Text(
+                Expanded(child: Text(
                   isQuestion ? 'Вопрос от Codex' : 'Подтверждение',
                   style: const TextStyle(
                       fontFamily: _headingFont, fontSize: 22, color: _ink),
-                ),
+                )),
               ],
             ),
             const SizedBox(height: 6),
@@ -142,8 +143,10 @@ class _ApprovalSheetState extends State<ApprovalSheet> {
               style: const TextStyle(color: _muted),
             ),
             const SizedBox(height: 16),
-            Flexible(
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .4),
               child: SingleChildScrollView(
+                primary: false,
                 child: isQuestion
                     ? Column(children: req.questions.map(_question).toList())
                     : Container(
@@ -207,6 +210,7 @@ class _ApprovalSheetState extends State<ApprovalSheet> {
                     style: TextStyle(color: _ink)),
               ),
           ],
+          ),
         ),
       ),
     );
