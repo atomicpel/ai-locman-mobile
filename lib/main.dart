@@ -9,23 +9,22 @@ import 'codex_client.dart';
 import 'connection_keeper.dart';
 
 part 'approval_sheet.dart';
-
 part 'home_page.dart';
 
 const _defaultUrl = 'wss://chat.example.com';
 const _defaultCwd = '/root';
 
-const _cream = Color(0xFFF5F8FA);
+const _background = Color(0xFFF5F8FA);
 const _white = Color(0xFFFFFFFF);
 const _warm = Color(0xFFDBECEC);
 const _panelWarm = Color(0xFFEAF1F5);
 const _ink = Color(0xFF102B3A);
 const _muted = Color(0xFF506572);
 const _line = Color(0xFFD7E3E8);
-const _coral = Color(0xFF006C68);
+const _accent = Color(0xFF006C68);
 const _danger = Color(0xFFC0392B);
 
-const _serif = 'sans-serif';
+const _headingFont = 'sans-serif';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,22 +36,22 @@ class AiLocmanApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final base = ThemeData.light(useMaterial3: true);
+    final base = ThemeData(useMaterial3: true, colorSchemeSeed: _accent);
     return MaterialApp(
       title: 'AI Лоцман',
       debugShowCheckedModeBanner: false,
       theme: base.copyWith(
-        scaffoldBackgroundColor: _cream,
-        canvasColor: _cream,
+        scaffoldBackgroundColor: _background,
+        canvasColor: _background,
         appBarTheme: const AppBarTheme(
-          backgroundColor: _cream,
+          backgroundColor: _background,
           foregroundColor: _ink,
           elevation: 0,
           scrolledUnderElevation: 0,
           centerTitle: true,
         ),
         colorScheme: base.colorScheme.copyWith(
-          primary: _coral,
+          primary: _accent,
           onPrimary: _white,
           surface: _white,
           onSurface: _ink,
@@ -75,7 +74,7 @@ class LocmanMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      Icon(Icons.explore, color: _coral, size: size);
+      Icon(Icons.explore, color: _accent, size: size);
 }
 
 String greetingByTime() {
@@ -139,7 +138,7 @@ class ConnectionBanner extends StatelessWidget {
             leading: const SizedBox(
               width: 16,
               height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2, color: _coral),
+              child: CircularProgressIndicator(strokeWidth: 2, color: _accent),
             ),
             title: const Text('Нет связи с сервером, переподключаюсь…'),
             subtitle: keeper.lastError == null
@@ -290,7 +289,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: _coral, width: 1.5),
+        borderSide: const BorderSide(color: _accent, width: 1.5),
       ),
     );
   }
@@ -317,7 +316,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
               'AI Лоцман',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontFamily: _serif,
+                fontFamily: _headingFont,
                 fontSize: 32,
                 color: _ink,
               ),
@@ -712,7 +711,7 @@ class _ChatPageState extends State<ChatPage> {
               'Чем могу помочь?',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontFamily: _serif,
+                fontFamily: _headingFont,
                 fontSize: 30,
                 color: _ink,
               ),
@@ -819,7 +818,7 @@ class _ChatPageState extends State<ChatPage> {
               _actionButton(
                 onTap: _hasText ? _send : null,
                 icon: Icons.arrow_upward,
-                color: _hasText ? _coral : _line,
+                color: _hasText ? _accent : _line,
                 tooltip: 'Отправить',
               ),
           ],
@@ -856,7 +855,7 @@ class _ChatPageState extends State<ChatPage> {
             ),
           if (_log.turnActive || (!_ready && _error == null))
             const LinearProgressIndicator(
-                color: _coral, backgroundColor: _line),
+                color: _accent, backgroundColor: _line),
           Expanded(
             child: _log.entries.isEmpty
                 ? (_ready ? _emptyState() : const SizedBox.shrink())

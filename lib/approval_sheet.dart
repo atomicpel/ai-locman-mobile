@@ -120,12 +120,12 @@ class _ApprovalSheetState extends State<ApprovalSheet> {
           children: [
             Row(
               children: [
-                const ClaudeStar(size: 18),
+                const LocmanMark(size: 18),
                 const SizedBox(width: 8),
                 Text(
                   isQuestion ? 'Вопрос от Codex' : 'Подтверждение',
                   style: const TextStyle(
-                      fontFamily: _serif, fontSize: 22, color: _ink),
+                      fontFamily: _headingFont, fontSize: 22, color: _ink),
                 ),
               ],
             ),

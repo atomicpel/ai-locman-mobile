@@ -163,7 +163,7 @@ class _HomePageState extends State<HomePage> {
             .whereType<String>().where((v) => v.isNotEmpty).join(' · ');
         return ListTile(
           contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.chat_bubble_outline, color: _coral),
+          leading: const Icon(Icons.chat_bubble_outline, color: _accent),
           title: Text(threadTitle(t), maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: details.isEmpty ? null : Text(details, maxLines: 2,
               overflow: TextOverflow.ellipsis),
@@ -323,7 +323,7 @@ class _HomePageState extends State<HomePage> {
           if (_tab == 1) IconButton(tooltip: 'Новый чат', icon: const Icon(Icons.add),
             onPressed: online && !_creating ? _newChat : null),
           Text(online ? 'Онлайн' : 'Нет связи',
-              style: TextStyle(color: online ? _coral : _danger)),
+              style: TextStyle(color: online ? _accent : _danger)),
           IconButton(tooltip: 'Обновить', icon: const Icon(Icons.refresh),
             onPressed: !online ? null : () {
               if (_tab == 2) {

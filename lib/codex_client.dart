@@ -501,12 +501,10 @@ Future<WsTransport> _webSocketConnect(
   try {
     uri = Uri.parse(url);
   } catch (_) {
-    final err = firstError;
-    throw err ?? const SocketException('Не удалось подключиться');
+    throw firstError;
   }
   if (uri.host.isEmpty) {
-    final err = firstError;
-    throw err ?? const SocketException('Не удалось подключиться');
+    throw firstError;
   }
   final path = '${uri.path.isEmpty ? '/' : uri.path}'
       '${uri.hasQuery ? '?${uri.query}' : ''}';
