@@ -843,13 +843,14 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       setState(() {
+        log.reportSendFailure(clientId, image == null ? '$e' : 'не удалось отправить изображение');
         if (_draftEmpty) {
           _restoreDraft(failed);
         } else {
           drafts._keep(thread, failed);
         }
       });
-      _snack('Ошибка: $e');
+      _scrollDown();
     }
   }
 

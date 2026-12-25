@@ -98,6 +98,10 @@ class ChatLog {
     return true;
   }
 
+  void reportSendFailure(String clientId, String reason) {
+    _put(ChatEntry(EntryKind.error, 'send:$clientId', 'Не отправлено: $reason'));
+  }
+
   void turnAccepted(String? id) {
     if (turnActive) turnId ??= id;
   }
