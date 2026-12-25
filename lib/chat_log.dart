@@ -40,9 +40,21 @@ class ChatEntry {
 /// Понятный текст ошибки хода.
 String describeTurnError(dynamic error) {
   final message = error is Map ? error['message']?.toString() ?? '' : '';
-  if (message.contains('401 Unauthorized')) {
-    return 'Codex на сервере не авторизован. '
-        'Выполните на сервере команду: codex login --device-auth';
+  final lower = message.toLowerCase();
+  if (lower.contains('client_not_allowed')) {
+    return 'Провайдер не разрешает этот клиент. Выберите на сервере '
+        'провайдера или модель с поддержкой Codex app-server.';
+  }
+  if (lower.contains('401 unauthorized') || lower.contains('invalid_api_key') ||
+      lower.contains('missing environment variable')) {
+    return 'Проверьте API-ключ провайдера на сервере. '
+        'Это не токен подключения телефона.';
+  }
+  if (lower.contains('403 forbidden')) {
+    return 'Провайдер запретил доступ. Проверьте права ключа и доступ к модели.';
+  }
+  if (lower.contains('429 too many requests')) {
+    return 'Достигнут лимит провайдера. Проверьте квоту или повторите позже.';
   }
   return message.isEmpty ? 'Codex не смог выполнить запрос' : message;
 }
@@ -64,9 +76,12 @@ class ChatLog {
   }
 
   /// Отправка не удалась: убираем сообщение, текст вернётся в поле ввода.
-  void failLocalUser(String clientId) {
+  bool failLocalUser(String clientId) {
+    // Подтверждение через item/started могло прийти раньше ошибки RPC.
+    if (!entries.any((e) => e.clientId == clientId)) return false;
     entries.removeWhere((e) => e.clientId == clientId);
-    turnActive = false;
+    if (turnId == null) turnActive = false;
+    return true;
   }
 
   void turnAccepted(String? id) {
@@ -140,7 +155,10 @@ class ChatLog {
         return true;
       case 'turn/completed':
         final turn = params['turn'];
-        if (turn is Map) _finishTurn(turn);
+        if (turn is Map) {
+          _finishTurn(turn);
+          if (turnId != null && turn['id'] != turnId) return true;
+        }
         turnActive = false;
         turnId = null;
         notice = null;
@@ -149,6 +167,11 @@ class ChatLog {
         if (params['willRetry'] == true) {
           notice = 'Codex восстанавливает связь с моделью…';
         } else {
+          if (turnId == null || turnId == params['turnId']) {
+            turnActive = false;
+            turnId = null;
+            notice = null;
+          }
           _addError(params['turnId'], params['error']);
         }
         return true;

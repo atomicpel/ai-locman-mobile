@@ -11,6 +11,7 @@ class FakeClient extends CodexClient {
   final calls = <String>[];
   Map<String, dynamic>? lastTurn;
   bool failTurns = false;
+  bool customProvider = false;
 
   @override
   bool get connected => true;
@@ -23,6 +24,12 @@ class FakeClient extends CodexClient {
       String method, Map<String, dynamic> params,
       {Duration timeout = const Duration(seconds: 120)}) async {
     calls.add(method);
+    if (method == 'account/read') {
+      return {
+        'requiresOpenaiAuth': !customProvider,
+        'account': null,
+      };
+    }
     if (method == 'thread/start') {
       return {
         'thread': {'id': 'new'},
@@ -60,6 +67,23 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('свой провайдер не требует входа в ChatGPT', (tester) async {
+    final client = FakeClient();
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: HomePage(client: client, keeper: keeper, cwd: '/root',
+          serverUrl: 'ws://x', onDisconnect: () {}),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('доступ к модели не настроен'), findsOneWidget);
+    client.customProvider = true;
+    await tester.tap(find.byTooltip('Проверить доступ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('доступ к модели не настроен'), findsNothing);
+  });
+
   testWidgets('стартует с экрана подключения', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     await tester.pumpWidget(const AiLocmanApp());

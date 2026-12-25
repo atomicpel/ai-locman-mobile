@@ -453,6 +453,20 @@ class _HomePageState extends State<HomePage> {
   bool _loading = true;
   String? _error;
   String _query = '';
+  bool _needsProviderSetup = false;
+  int _refreshId = 0;
+  bool _creating = false;
+
+  Future<void> _checkAccount(int id) async {
+    try {
+      final missing = await widget.client.needsProviderSetup();
+      if (mounted && id == _refreshId) setState(() => _needsProviderSetup = missing);
+    } on CodexRpcException {
+      // Старые серверы могут не поддерживать account/read.
+    } on Exception {
+      // Потерю связи показывает ConnectionBanner.
+    }
+  }
   late int _generation = widget.keeper.generation;
 
   @override
@@ -475,20 +489,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _refresh() async {
-    if (!mounted) return;
+    if (!mounted || !widget.keeper.online) return;
+    final id = ++_refreshId;
+    unawaited(_checkAccount(id));
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final list = await widget.client.listThreads(limit: 30);
-      if (!mounted) return;
+      if (!mounted || id != _refreshId) return;
       setState(() {
         _threads = list;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || id != _refreshId) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -514,6 +530,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _newChat() async {
+    if (_creating || !widget.keeper.online) return;
+    _creating = true;
     try {
       final id = await widget.client.startThread(widget.cwd);
       if (!mounted) return;
@@ -523,6 +541,8 @@ class _HomePageState extends State<HomePage> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('Ошибка: $e')));
       }
+    } finally {
+      _creating = false;
     }
   }
 
@@ -708,6 +728,20 @@ class _HomePageState extends State<HomePage> {
         Expanded(child: ListView(
         padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
         children: [
+          if (_needsProviderSetup && widget.keeper.online)
+            Card(
+              child: ListTile(
+                title: const Text('Сервер подключён, но доступ к модели не настроен'),
+                subtitle: const SelectableText(
+                    'Проверьте провайдера и API-ключ на сервере. Токен приложения менять не нужно.'),
+                onTap: _refresh,
+                trailing: IconButton(
+                  tooltip: 'Проверить доступ',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: _refresh,
+                ),
+              ),
+            ),
           const Center(child: ClaudeStar(size: 48)),
           const SizedBox(height: 20),
           Text(
@@ -840,6 +874,7 @@ class _ChatPageState extends State<ChatPage> {
       }
       final threadId = _threadId;
       await widget.client.resumeThread(threadId);
+      if (!mounted || generation != _generation || threadId != _threadId) return;
       final thread = await widget.client.readThread(threadId);
       if (!mounted || generation != _generation || threadId != _threadId) {
         return;
@@ -922,8 +957,9 @@ class _ChatPageState extends State<ChatPage> {
       final turnId = await widget.client.startTurn(_threadId, text, clientId);
       if (mounted) setState(() => log.turnAccepted(turnId));
     } catch (e) {
-      if (!mounted) return;
-      setState(() => log.failLocalUser(clientId));
+      if (!mounted || !identical(log, _log)) return;
+      if (!log.failLocalUser(clientId)) return;
+      setState(() {});
       if (_input.text.isEmpty) _input.text = text;
       _snack('Ошибка: $e');
     }

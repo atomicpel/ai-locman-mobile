@@ -266,12 +266,17 @@ class _ManualWsTransport implements WsTransport {
     const timeout = Duration(seconds: 20);
     Socket socket;
     if (secure) {
-      final raw = await Socket.connect(ip, port).timeout(timeout);
-      socket = await SecureSocket.secure(raw,
-              host: host, supportedProtocols: const <String>['http/1.1'])
-          .timeout(timeout);
+      final raw = await Socket.connect(ip, port, timeout: timeout);
+      try {
+        socket = await SecureSocket.secure(raw,
+                host: host, supportedProtocols: const <String>['http/1.1'])
+            .timeout(timeout);
+      } catch (_) {
+        raw.destroy();
+        rethrow;
+      }
     } else {
-      socket = await Socket.connect(ip, port).timeout(timeout);
+      socket = await Socket.connect(ip, port, timeout: timeout);
     }
     final transport = _ManualWsTransport(socket);
     transport._handshakeCompleter = Completer<void>();
@@ -478,13 +483,19 @@ int wsPort(Uri uri) {
 
 Future<WsTransport> _webSocketConnect(
     String url, Map<String, String> headers) async {
-  SocketException? firstError;
+  Object? firstError;
+  final http = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   try {
-    final ws = await WebSocket.connect(url, headers: headers)
+    final ws = await WebSocket.connect(url, headers: headers, customClient: http)
         .timeout(const Duration(seconds: 20));
     return _SocketWebSocketTransport(ws);
   } on SocketException catch (e) {
     firstError = e;
+  } on TimeoutException {
+    firstError = const SocketException('Сервер не ответил за 20 секунд');
+  } finally {
+    // После upgrade сокет уже отделён от HttpClient.
+    http.close(force: true);
   }
   final Uri uri;
   try {
@@ -519,7 +530,8 @@ Future<WsTransport> _webSocketConnect(
     }
   }
   // Этап 2: резолв через DoH/UDP-DNS.
-  final ip = await resolveHostViaDoh(uri.host);
+  final ip = await resolveHostViaDoh(uri.host)
+      .timeout(const Duration(seconds: 12), onTimeout: () => null);
   if (ip != null && ip != _bakedServerIp) {
     try {
       return await manual(ip);
@@ -529,9 +541,7 @@ Future<WsTransport> _webSocketConnect(
   }
   if (errors.isEmpty) {
     throw SocketException(
-        'Системный DNS не нашёл адрес для ${uri.host}, '
-        'DNS-over-HTTPS и UDP-DNS (1.1.1.1/8.8.8.8/9.9.9.9) '
-        'тоже не ответили');
+        'Не удалось подключиться к ${uri.host}: $firstError');
   }
   throw SocketException(
       'Не удалось подключиться ни по вшитому адресу, '
@@ -577,8 +587,12 @@ class CodexClient {
   bool get connected => _ws != null;
 
   Future<void> connect(String url, String token) async {
-    await close();
+    final closing = close();
     final session = _session;
+    await closing;
+    if (session != _session) {
+      throw const CodexRpcException('Подключение отменено');
+    }
     final ws = await _webSocketConnect(url, <String, String>{
       'Authorization': 'Bearer $token',
     });
@@ -594,7 +608,9 @@ class CodexClient {
       _done.add(null);
     }
 
-    ws.stream.listen(handleMessage, onError: (_) => lost(), onDone: lost);
+    ws.stream.listen((raw) {
+      if (identical(_ws, ws)) handleMessage(raw);
+    }, onError: (_) => lost(), onDone: lost);
     try {
       await request(
         'initialize',
@@ -602,7 +618,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '1.2.0',
+            'version': '1.2.1',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -727,12 +743,17 @@ class CodexClient {
     final id = ++_nextId;
     final completer = Completer<Map<String, dynamic>>();
     _pending[id] = completer;
-    ws.add(encodeRequest(id, method, params));
+    try {
+      ws.add(encodeRequest(id, method, params));
+    } catch (error, stack) {
+      _pending.remove(id);
+      return Future<Map<String, dynamic>>.error(error, stack);
+    }
     return completer.future.timeout(
       timeout,
       onTimeout: () {
         _pending.remove(id);
-        throw const CodexRpcException('Таймаут запроса к серверу');
+        throw CodexRpcException('Сервер не ответил на $method за ${timeout.inSeconds} с');
       },
     );
   }
@@ -754,6 +775,12 @@ class CodexClient {
   }
 
   // --- Высокоуровневые операции ---
+
+  Future<bool> needsProviderSetup() async {
+    final result = await request('account/read', {'refreshToken': false},
+        timeout: const Duration(seconds: 10));
+    return result['requiresOpenaiAuth'] == true && result['account'] == null;
+  }
 
   Future<List<Map<String, dynamic>>> listThreads({int limit = 30}) async {
     final res = await request('thread/list', <String, dynamic>{'limit': limit});

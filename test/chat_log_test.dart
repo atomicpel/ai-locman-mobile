@@ -11,6 +11,35 @@ Map<String, dynamic> userItem(String id, String? clientId, String text) => {
     };
 
 void main() {
+  test('отказ клиента не путается с ошибкой ключа или лимитом', () {
+    expect(describeTurnError({'message': '403 Forbidden: client_not_allowed'}),
+        contains('не разрешает этот клиент'));
+    expect(describeTurnError({'message': '429 Too Many Requests'}),
+        contains('лимит'));
+  });
+
+  test('ошибка без turn/completed освобождает отправку', () {
+    final log = ChatLog()..addLocalUser('запрос', 'c');
+    log.apply('error', {'turnId': 't', 'willRetry': true});
+    expect(log.turnActive, isTrue);
+    log.apply('error', {'turnId': 't', 'willRetry': false});
+    expect(log.notice, isNull);
+    expect(log.turnActive, isFalse);
+  });
+
+  test('поздняя ошибка не отменяет подтверждённый запрос', () {
+    final log = ChatLog()..addLocalUser('x', 'c');
+    log.apply('item/started', {'item': userItem('u', 'c', 'x')});
+    log.turnAccepted('new');
+    expect(log.failLocalUser('c'), isFalse);
+    log.apply('turn/completed', {
+      'turn': {'id': 'old', 'status': 'completed'},
+    });
+    expect(log.turnActive, isTrue);
+    expect(log.turnId, 'new');
+    expect(log.entries.single.text, 'x');
+  });
+
   test('своё сообщение не дублируется', () {
     final log = ChatLog()..addLocalUser('привет', 'c1');
     for (final m in ['item/started', 'item/completed']) {
@@ -61,7 +90,7 @@ void main() {
       'turn': {'id': 't', 'status': 'failed', 'error': error},
     });
     final errors = log.entries.where((e) => e.kind == EntryKind.error);
-    expect(errors.single.text, contains('codex login'));
+    expect(errors.single.text, contains('API-ключ'));
     expect(log.turnActive, isFalse);
     expect(log.notice, isNull);
   });
