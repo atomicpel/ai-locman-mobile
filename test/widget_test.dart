@@ -15,6 +15,7 @@ class FakeClient extends CodexClient {
   bool loop = false;
   String? resumeFailure;
   Map<String, dynamic>? lastFork;
+  bool failStart = false;
   bool failTurns = false;
   bool customProvider = false;
 
@@ -102,6 +103,7 @@ class FakeClient extends CodexClient {
     }
     if (method == 'thread/start') {
       lastStart = params;
+      if (failStart) throw const CodexRpcException('Не удалось создать чат');
       return {
         'thread': {'id': 'new'},
         'modelProvider': params['modelProvider'],
@@ -139,6 +141,70 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  group('Отправка с HomePage', () {
+    const prompt = 'Проверь проект';
+    final input = find.byWidgetPredicate((widget) =>
+        widget is TextField && widget.decoration?.hintText == 'Спросите…');
+
+    Future<void> send(WidgetTester tester, FakeClient client) async {
+      final keeper = ConnectionKeeper(client);
+      await keeper.connect('ws://x', 't');
+      addTearDown(keeper.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: HomePage(client: client, keeper: keeper, cwd: '/root',
+            serverUrl: 'ws://x', onDisconnect: () {}),
+      ));
+      await tester.pumpAndSettle();
+      expect(input, findsOneWidget);
+      await tester.enterText(input, prompt);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Отправить'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      expect(client.calls.where((call) => call == 'thread/start'), hasLength(1));
+    }
+
+    testWidgets('ChatPage автоматически отправляет initialPrompt ровно один раз',
+        (tester) async {
+      final client = FakeClient()..customProvider = true;
+      await send(tester, client);
+      final chat = tester.widget<ChatPage>(find.byType(ChatPage));
+      expect(chat.initialPrompt, prompt);
+      expect(chat.threadId, 'new');
+      expect(client.calls, contains('turn/start'));
+      tester.element(find.byType(ChatPage)).markNeedsBuild();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(client.calls.where((call) => call == 'turn/start'), hasLength(1));
+      expect(client.lastTurn?['threadId'], 'new');
+      expect(client.lastTurn?['input'], [
+        {'type': 'text', 'text': prompt},
+      ]);
+    });
+
+    testWidgets('ошибка startThread сохраняет ввод на главной', (tester) async {
+      final client = FakeClient()
+        ..customProvider = true
+        ..failStart = true;
+      await send(tester, client);
+      expect(find.byType(HomePage), findsOneWidget);
+      expect(find.byType(ChatPage), findsNothing);
+      expect(client.calls, isNot(contains('turn/start')));
+      final editable = find.descendant(
+          of: input, matching: find.byType(EditableText));
+      expect(tester.widget<EditableText>(editable).controller.text, prompt);
+    });
+  });
+
+  testWidgets('сводка показывает события текущего чата', (tester) async {
+    await openChat(tester);
+    await tester.tap(find.byTooltip('Сводка'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сводка чата'), findsOneWidget);
+    expect(find.text('Запросов: 0 · Событий: 0'), findsOneWidget);
+  });
+
   testWidgets('жирная ссылка отображается без разметки, локальный URI не открывается', (tester) async {
     final client = await openChat(tester);
     client.notify('item/completed', {'threadId': 't1', 'item': {
@@ -148,6 +214,7 @@ void main() {
     }});
     await tester.pumpAndSettle();
     expect(find.text('📥 Скачать APK', findRichText: true), findsWidgets);
+    expect(find.text('Ссылки · 1'), findsOneWidget);
     expect(find.textContaining('**', findRichText: true), findsNothing);
     expect(find.textContaining('https://github.com/example', findRichText: true), findsNothing);
     await tester.tap(find.text('Локальный файл', findRichText: true).last);

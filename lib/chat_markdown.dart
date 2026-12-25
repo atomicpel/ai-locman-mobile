@@ -4,6 +4,53 @@ const _gitApprovalHint = 'Если для запрошенной Git-опера�
     'подтверждение конкретной команды через exec_command с '
     'sandbox_permissions=require_escalated. При отказе остановись.';
 
+class _AnswerLinks extends StatelessWidget {
+  final String text;
+  const _AnswerLinks(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!text.contains('://')) return const SizedBox.shrink();
+    final links = <String>{};
+    void collect(md.Node node) {
+      if (node is! md.Element) return;
+      if (node.tag == 'a') {
+        final url = node.attributes['href'];
+        final uri = Uri.tryParse(url ?? '');
+        if (url != null && uri != null && _ChatMarkdown.webLink(uri)) links.add(url);
+      }
+      node.children?.forEach(collect);
+    }
+
+    md.Document(extensionSet: md.ExtensionSet.gitHubFlavored, encodeHtml: false)
+        .parseLines(text.split('\n')).forEach(collect);
+    if (links.isEmpty) return const SizedBox.shrink();
+    return TextButton.icon(
+      icon: const Icon(Icons.link),
+      label: Text('Ссылки · ${links.length}'),
+      onPressed: () => showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => SafeArea(child: ListView(
+          shrinkWrap: true,
+          children: [
+            for (final link in links)
+              ListTile(
+                title: Text(Uri.parse(link).host),
+                subtitle: Text(link, maxLines: 3, overflow: TextOverflow.ellipsis),
+                trailing: const Icon(Icons.open_in_new),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(_ChatMarkdown._open(context, link));
+                },
+              ),
+          ],
+        )),
+      ),
+    );
+  }
+}
+
 class _ChatMarkdown extends StatelessWidget {
   final String text;
   const _ChatMarkdown(this.text);
@@ -16,10 +63,12 @@ class _ChatMarkdown extends StatelessWidget {
     return document.parseLines(text.split('\n')).map((node) => node.textContent).join('\n');
   }
 
+  static bool webLink(Uri uri) => (uri.isScheme('https') || uri.isScheme('http')) &&
+      uri.host.isNotEmpty && uri.userInfo.isEmpty;
+
   static Future<void> _open(BuildContext context, String? href) async {
     final uri = Uri.tryParse(href ?? '');
-    if (uri != null && (uri.isScheme('https') || uri.isScheme('http')) &&
-        uri.host.isNotEmpty && uri.userInfo.isEmpty) {
+    if (uri != null && webLink(uri)) {
       try {
         if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
       } on Exception {

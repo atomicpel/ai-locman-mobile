@@ -59,6 +59,7 @@ class _HomePageState extends State<HomePage> {
   bool _needsProviderSetup = false;
   int _refreshId = 0;
   bool _creating = false;
+  final _draft = TextEditingController();
 
   Future<void> _checkAccount(int id) async {
     try {
@@ -90,6 +91,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     widget.keeper.removeListener(_onLink);
+    _draft.dispose();
     super.dispose();
   }
 
@@ -118,9 +120,14 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _openChat(String threadId, String title, {bool resume = true, String? provider}) async {
+  Future<void> _openChat(String threadId, String title, {
+    bool resume = true,
+    String? provider,
+    String? prompt,
+  }) async {
     if (!widget.keeper.online) return;
-    await Navigator.of(context).push(
+    FocusScope.of(context).unfocus();
+    final route = Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ChatPage(
           client: widget.client,
@@ -129,22 +136,27 @@ class _HomePageState extends State<HomePage> {
           title: title,
           cwd: widget.cwd,
           resume: resume,
+          initialPrompt: resume ? null : prompt,
           newChatModel: _model,
           newChatProvider: _chosenProvider,
           originalProvider: resume ? provider : _chosenProvider,
         ),
       ),
     );
+    if (!resume && prompt != null && _draft.text.trim() == prompt) {
+      _draft.clear();
+    }
+    await route;
     unawaited(_refresh());
   }
 
-  Future<void> _newChat() async {
+  Future<void> _newChat({String? prompt}) async {
     if (_creating || !widget.keeper.online) return;
     setState(() => _creating = true);
     try {
       final id = await widget.client.startThread(widget.cwd, model: _model, provider: _chosenProvider);
       if (!mounted) return;
-      await _openChat(id, 'Новый чат', resume: false);
+      await _openChat(id, 'Новый чат', resume: false, prompt: prompt);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -202,40 +214,114 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _home() => ListView(children: [
-    Text(greetingByTime(), style: Theme.of(context).textTheme.headlineSmall),
-    const SizedBox(height: 20),
-    Card(child: Column(children: [
-      ListTile(
-        leading: const Icon(Icons.dns_outlined),
-        title: const Text('Мой сервер'),
-        subtitle: Text(widget.cwd),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => _selectTab(3),
-      ),
-      const Divider(height: 1),
-      ListTile(
-        leading: const Icon(Icons.memory),
-        title: const Text('Модель для новых чатов'),
-        subtitle: Text(_model == null ? 'По умолчанию на сервере' : '${_chosenProvider ?? 'Сервер'} · $_model'),
-        trailing: const Icon(Icons.expand_more),
-        onTap: () => _selectTab(2),
-      ),
-    ])),
-    const SizedBox(height: 12),
-    FilledButton.icon(
-      style: FilledButton.styleFrom(minimumSize: const Size(0, 52)),
-      onPressed: widget.keeper.online && !_creating ? _newChat : null,
-      icon: const Icon(Icons.add), label: const Text('Новый чат'),
-    ),
-    const SizedBox(height: 20),
-    Row(children: [
-      Expanded(child: Text('Недавние чаты',
-          style: Theme.of(context).textTheme.titleMedium)),
-      TextButton(onPressed: () => _selectTab(1), child: const Text('Все')),
-    ]),
-    _history(recent: true),
-  ]);
+  Widget _home() {
+    final canStart = widget.keeper.online && !_creating;
+    final typography = Theme.of(context).textTheme;
+    return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.only(bottom: 20),
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [_ink, _accent],
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(greetingByTime(), style: typography.headlineSmall?.copyWith(
+                color: _white, fontWeight: FontWeight.w600,
+              )),
+              const SizedBox(height: 12),
+              Material(
+                color: _white,
+                borderRadius: BorderRadius.circular(18),
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(children: [
+                    TextField(
+                      controller: _draft,
+                      readOnly: _creating,
+                      minLines: 2,
+                      maxLines: 6,
+                      keyboardType: TextInputType.multiline,
+                      decoration: const InputDecoration(
+                        hintText: 'Спросите…',
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.all(10),
+                      ),
+                    ),
+                    Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                      Flexible(
+                        child: TextButton.icon(
+                          onPressed: canStart ? () => _newChat() : null,
+                          icon: const Icon(Icons.add),
+                          label: const Text('Новый чат'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _draft,
+                        builder: (context, value, child) {
+                          final prompt = value.text.trim();
+                          return IconButton.filled(
+                            tooltip: 'Отправить',
+                            onPressed: canStart && prompt.isNotEmpty
+                                ? () => _newChat(prompt: prompt) : null,
+                            icon: _creating
+                                ? const SizedBox.square(dimension: 20,
+                                    child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.arrow_upward),
+                          );
+                        },
+                      ),
+                    ]),
+                  ]),
+                ),
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Material(
+          color: _white,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: Column(children: [
+            ListTile(
+              leading: const CircleAvatar(backgroundColor: _warm,
+                  child: Icon(Icons.memory, color: _accent)),
+              title: const Text('Модель для новых чатов'),
+              subtitle: Text(_model == null ? 'По умолчанию на сервере'
+                  : '${_chosenProvider ?? 'Сервер'} · $_model',
+                  maxLines: 2, overflow: TextOverflow.ellipsis),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _selectTab(2),
+            ),
+            const Divider(height: 1, indent: 72),
+            ListTile(
+              leading: const CircleAvatar(backgroundColor: _panelWarm,
+                  child: Icon(Icons.dns_outlined, color: _ink)),
+              title: const Text('Мой сервер'),
+              subtitle: Text(widget.cwd, maxLines: 2, overflow: TextOverflow.ellipsis),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _selectTab(3),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(child: Text('Недавние чаты', style: typography.titleMedium)),
+          TextButton(onPressed: () => _selectTab(1), child: const Text('Все')),
+        ]),
+        _history(recent: true),
+      ],
+    );
+  }
 
   Widget _search(String hint, String value, ValueChanged<String> onChanged) =>
       TextFormField(
@@ -373,7 +459,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.6')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.8')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);
@@ -388,12 +474,20 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       appBar: AppBar(
         centerTitle: false,
-        title: Text(const ['AI Лоцман', 'История', 'Каталог', 'Сервер', 'Настройки'][_tab]),
+        leading: _tab == 0 ? const LocmanMark(size: 32) : null,
+        titleSpacing: _tab == 0 ? 0 : null,
+        title: Text(const ['AI Лоцман', 'История', 'Каталог', 'Сервер', 'Настройки'][_tab],
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           if (_tab == 1) IconButton(tooltip: 'Новый чат', icon: const Icon(Icons.add),
             onPressed: online && !_creating ? _newChat : null),
-          Text(online ? 'Онлайн' : 'Нет связи',
-              style: TextStyle(color: online ? _accent : _danger)),
+          TextButton.icon(
+            onPressed: () => _selectTab(3),
+            style: TextButton.styleFrom(foregroundColor: online ? _accent : _danger),
+            icon: const Icon(Icons.circle, size: 9),
+            label: Text(online ? 'Онлайн' : 'Нет связи'),
+          ),
           IconButton(tooltip: 'Обновить', icon: const Icon(Icons.refresh),
             onPressed: !online ? null : () {
               if (_tab == 2) {

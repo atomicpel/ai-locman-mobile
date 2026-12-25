@@ -407,6 +407,7 @@ class ChatPage extends StatefulWidget {
   final String? newChatModel;
   final String? newChatProvider;
   final String? originalProvider;
+  final String? initialPrompt;
   final String title;
   final String cwd;
   /// true — поток уже существовал, надо thread/resume перед открытием.
@@ -421,6 +422,7 @@ class ChatPage extends StatefulWidget {
     this.newChatModel,
     this.newChatProvider,
     this.originalProvider,
+    this.initialPrompt,
     required this.title,
     this.cwd = _defaultCwd,
     this.resume = true,
@@ -467,6 +469,13 @@ class _ChatPageState extends State<ChatPage> {
       unawaited(_open());
     } else {
       _ready = true;
+      final prompt = widget.initialPrompt;
+      if (prompt != null && prompt.trim().isNotEmpty) {
+        _input.text = prompt;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _input.text == prompt) unawaited(_send());
+        });
+      }
     }
   }
 
@@ -613,10 +622,17 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _newChat() async {
+    if (_forking || _log.turnActive || !widget.keeper.online) return;
+    if (_hasText || _choices.isNotEmpty) {
+      _snack('Сначала отправьте или очистите черновик и выбранные навыки');
+      return;
+    }
+    setState(() => _forking = true);
+    final generation = _generation;
     try {
       final id = await widget.client.startThread(widget.cwd,
             model: widget.newChatModel, provider: widget.newChatProvider);
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _openId++;
         _historyLoaded = false;
@@ -633,6 +649,8 @@ class _ChatPageState extends State<ChatPage> {
       });
     } catch (e) {
       _snack('Ошибка: $e');
+    } finally {
+      if (mounted) setState(() => _forking = false);
     }
   }
 
@@ -746,6 +764,34 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => _choices..clear()..addAll(selected));
   }
 
+  void _summary() {
+    final steps = _log.entries.where((entry) => switch (entry.kind) {
+      EntryKind.command || EntryKind.agent || EntryKind.error || EntryKind.system => true,
+      _ => false,
+    }).toList();
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => FractionallySizedBox(
+        heightFactor: .72,
+        child: Column(children: [
+          ListTile(
+            title: const Text('Сводка чата', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w600)),
+            subtitle: Text('Запросов: ${_log.entries.where((entry) => entry.kind == EntryKind.user).length} · Событий: ${steps.length}'),
+          ),
+          Expanded(child: steps.isEmpty
+              ? const Center(child: Text('Пока нет действий и ошибок'))
+              : ListView.builder(
+                  itemCount: steps.length,
+                  itemBuilder: (context, index) => _bubble(steps[index]),
+                )),
+        ]),
+      ),
+    );
+  }
+
   void _plusMenu() {
     showModalBottomSheet<void>(
       isScrollControlled: true,
@@ -755,8 +801,8 @@ class _ChatPageState extends State<ChatPage> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
             ListTile(
               leading: const Icon(Icons.groups_outlined, color: _ink),
@@ -789,7 +835,7 @@ class _ChatPageState extends State<ChatPage> {
             ListTile(
               leading: const Icon(Icons.add_circle_outline, color: _ink),
               title: const Text('Новый чат'),
-              onTap: () {
+              onTap: _log.turnActive ? null : () {
                 Navigator.of(ctx).pop();
                 unawaited(_newChat());
               },
@@ -861,12 +907,15 @@ class _ChatPageState extends State<ChatPage> {
             margin: const EdgeInsets.fromLTRB(48, 6, 16, 6),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: _warm,
-              borderRadius: BorderRadius.circular(20),
+              color: _accent,
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(22), topRight: Radius.circular(22),
+                bottomLeft: Radius.circular(22), bottomRight: Radius.circular(5),
+              ),
             ),
             child: SelectableText(e.text.endsWith('\n$_gitApprovalHint')
                 ? e.text.substring(0, e.text.length - _gitApprovalHint.length - 1) : e.text,
-                style: const TextStyle(color: _ink, fontSize: 16)),
+                style: const TextStyle(color: _white, fontSize: 17, height: 1.35)),
           ),
         );
       case EntryKind.agent:
@@ -917,6 +966,8 @@ class _ChatPageState extends State<ChatPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _ChatMarkdown(e.text),
+              Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+              _AnswerLinks(e.text),
               IconButton(
                 tooltip: 'Копировать ответ',
                 icon: const Icon(Icons.copy_outlined, size: 20, color: _muted),
@@ -929,6 +980,7 @@ class _ChatPageState extends State<ChatPage> {
                   }
                 },
               ),
+              ]),
             ],
           ),
         );
@@ -953,7 +1005,7 @@ class _ChatPageState extends State<ChatPage> {
     }
 
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -980,7 +1032,7 @@ class _ChatPageState extends State<ChatPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                chip('Что в папке old?'),
+                chip('Покажи структуру проекта'),
                 chip('Статус git'),
                 chip('Изучи проект и предложи план'),
               ],
@@ -1025,9 +1077,9 @@ class _ChatPageState extends State<ChatPage> {
         margin: const EdgeInsets.fromLTRB(12, 6, 12, 12),
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
         decoration: BoxDecoration(
-          color: _white,
+          color: _panelWarm,
           borderRadius: BorderRadius.circular(28),
-          border: Border.all(color: _line),
+          border: Border.all(color: _hasText ? _accent : _line),
           boxShadow: const [
             BoxShadow(
               color: Color(0x14000000),
@@ -1040,13 +1092,14 @@ class _ChatPageState extends State<ChatPage> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             IconButton(
-              icon: const Icon(Icons.add, color: _muted),
+              icon: const Icon(Icons.add_circle_outline, color: _accent),
               onPressed: _plusMenu,
               tooltip: 'Ещё',
             ),
             Expanded(
               child: TextField(
                 controller: _input,
+                style: const TextStyle(fontSize: 17, color: _ink),
                 minLines: 1,
                 maxLines: 5,
                 decoration: const InputDecoration(
@@ -1060,6 +1113,12 @@ class _ChatPageState extends State<ChatPage> {
                 onSubmitted: (_) => _send(),
               ),
             ),
+            if (!_hasText && !_log.turnActive && MediaQuery.sizeOf(context).width >= 350)
+              IconButton(
+                tooltip: 'Выбрать агентов и навыки',
+                icon: const Icon(Icons.groups_outlined, color: _accent),
+                onPressed: _pickCapabilities,
+              ),
             if (_log.turnActive)
               _actionButton(
                 onTap: _stop,
@@ -1083,13 +1142,30 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: TitlePill(_title), actions: [
+      backgroundColor: _panelWarm,
+      appBar: AppBar(backgroundColor: _panelWarm, titleSpacing: 4,
+        title: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+        actions: [
+        Container(
+          margin: const EdgeInsets.only(right: 8),
+          decoration: BoxDecoration(color: _white, borderRadius: BorderRadius.circular(28)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(tooltip: 'Создать чат', icon: const Icon(Icons.edit_square),
+                onPressed: _ready && !_forking && !_log.turnActive && widget.keeper.online ? _newChat : null),
+            IconButton(tooltip: 'Сводка', icon: const Icon(Icons.receipt_long_outlined), onPressed: _summary),
         if (_historyLoaded && widget.keeper.online)
           IconButton(icon: const Icon(Icons.copy_all_outlined),
               tooltip: 'Продолжить в копии',
               onPressed: _forking || (!_ready && _error == null) ? null : _fork),
+          ]),
+        ),
       ]),
-      body: Column(
+      body: Material(
+        color: _white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
         children: [
           ConnectionBanner(widget.keeper),
           if (_error != null && widget.keeper.online)
@@ -1143,6 +1219,7 @@ class _ChatPageState extends State<ChatPage> {
               label: const Text('Продолжить в копии'),
             )),
         ],
+        ),
       ),
     );
   }
