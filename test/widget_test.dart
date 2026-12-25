@@ -113,6 +113,43 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('ответ свёрнут во время генерации, короткий итог виден', (tester) async {
+    final client = await openChat(tester);
+    client.notify('turn/started', {'threadId': 't1', 'turn': {'id': 'turn'}});
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'progress', 'delta': 'Проверяю файлы'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Проверяю файлы'), findsNothing);
+    await tester.tap(find.text('Модель отвечает…'));
+    await tester.pump();
+    expect(find.text('Проверяю файлы'), findsOneWidget);
+    await tester.tap(find.text('Свернуть'));
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'result', 'delta': 'Готово'});
+    client.notify('turn/completed', {'threadId': 't1',
+      'turn': {'id': 'turn', 'status': 'completed'}});
+    await tester.pumpAndSettle();
+    expect(find.text('Ход работы'), findsOneWidget);
+    expect(find.text('Проверяю файлы'), findsNothing);
+    expect(find.text('Готово'), findsOneWidget);
+  });
+
+  testWidgets('длинный ответ раскрывается и сворачивается', (tester) async {
+    final client = await openChat(tester);
+    final text = List.filled(6, 'Строка').join('\n');
+    client.notify('item/agentMessage/delta',
+        {'threadId': 't1', 'itemId': 'answer', 'delta': text});
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text(text)).maxLines, 3);
+    await tester.tap(find.text('Читать полностью'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectableText), findsOneWidget);
+    await tester.tap(find.text('Свернуть'));
+    await tester.pumpAndSettle();
+    expect(find.text('Читать полностью'), findsOneWidget);
+  });
+
   for (final failure in ['active writer', 'no longer configured']) {
     testWidgets('чтение и подтверждение копии: $failure', (tester) async {
       final client = FakeClient()..resumeFailure = failure;

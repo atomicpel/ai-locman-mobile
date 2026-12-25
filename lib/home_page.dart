@@ -370,7 +370,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.2')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.3')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);

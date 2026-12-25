@@ -9,6 +9,7 @@ import 'codex_client.dart';
 import 'connection_keeper.dart';
 
 part 'approval_sheet.dart';
+part 'chat_spoiler.dart';
 part 'home_page.dart';
 
 const _defaultUrl = 'wss://chat.example.com';
@@ -426,6 +427,7 @@ class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   var _log = ChatLog();
+  final _expandedReplies = <int>{};
   late String _threadId = widget.threadId;
   late String? _provider = widget.originalProvider;
   late String _title = widget.title;
@@ -573,6 +575,7 @@ class _ChatPageState extends State<ChatPage> {
         _historyLoaded = false;
         _ready = false;
         _error = null;
+        _expandedReplies.clear();
         _log = ChatLog();
       });
       try {
@@ -605,6 +608,7 @@ class _ChatPageState extends State<ChatPage> {
         _openId++;
         _historyLoaded = false;
         _provider = widget.newChatProvider;
+        _expandedReplies.clear();
         _log = ChatLog();
         _threadId = id;
         _title = 'Новый чат';
@@ -630,7 +634,9 @@ class _ChatPageState extends State<ChatPage> {
     if (_log.apply(
         msg['method'].toString(), Map<String, dynamic>.from(params))) {
       setState(() {});
-      _scrollDown();
+      if (!_scroll.hasClients || _scroll.position.extentAfter < 72) {
+        _scrollDown();
+      }
     }
   }
 
@@ -713,6 +719,26 @@ class _ChatPageState extends State<ChatPage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _conversation() {
+    final rows = _Reply.rows(_log);
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      itemCount: rows.length,
+      itemBuilder: (context, i) {
+        final row = rows[i];
+        if (row is ChatEntry) return _bubble(row);
+        return _ReplyCard(
+          key: ValueKey('$_threadId:$i'), reply: row as _Reply, bubble: _bubble,
+          expanded: _expandedReplies.contains(i),
+          toggle: () => setState(() {
+            if (!_expandedReplies.add(i)) _expandedReplies.remove(i);
+          }),
+        );
+      },
     );
   }
 
@@ -958,12 +984,7 @@ class _ChatPageState extends State<ChatPage> {
           Expanded(
             child: _log.entries.isEmpty
                 ? (_ready ? _emptyState() : const SizedBox.shrink())
-                : ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.only(top: 12, bottom: 12),
-                    itemCount: _log.entries.length,
-                    itemBuilder: (context, i) => _bubble(_log.entries[i]),
-                  ),
+                : _conversation(),
           ),
           if (_ready && !_forking) _composer(),
           if (_error != null && _historyLoaded && widget.keeper.online)
