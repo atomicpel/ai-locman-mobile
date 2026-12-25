@@ -1,0 +1,360 @@
+part of 'main.dart';
+
+class HomePage extends StatefulWidget {
+  final CodexClient client;
+  final ConnectionKeeper keeper;
+  final String cwd;
+  final String serverUrl;
+  final VoidCallback onDisconnect;
+  const HomePage({
+    super.key,
+    required this.client,
+    required this.keeper,
+    required this.cwd,
+    required this.serverUrl,
+    required this.onDisconnect,
+  });
+
+  @override
+  State createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  int _tab = 0;
+  String? _model;
+  String _modelQuery = '';
+  Future<List<Map<String, dynamic>>>? _catalog;
+  final _favorites = <String>{};
+  bool _onlyFavorites = false;
+  List<Map<String, dynamic>> _threads = <Map<String, dynamic>>[];
+  bool _loading = true;
+  String? _error;
+  String _query = '';
+  bool _needsProviderSetup = false;
+  int _refreshId = 0;
+  bool _creating = false;
+
+  Future<void> _checkAccount(int id) async {
+    try {
+      final missing = await widget.client.needsProviderSetup();
+      if (mounted && id == _refreshId) setState(() => _needsProviderSetup = missing);
+    } on CodexRpcException {
+      // Старые серверы могут не поддерживать account/read.
+    } on Exception {
+      // Потерю связи показывает ConnectionBanner.
+    }
+  }
+  late int _generation = widget.keeper.generation;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.keeper.addListener(_onLink);
+    unawaited(_refresh());
+  }
+
+  void _onLink() {
+    setState(() {});
+    if (widget.keeper.generation == _generation) return;
+    _catalog = _tab == 2 ? widget.client.listModels() : null;
+    _generation = widget.keeper.generation;
+    unawaited(_refresh());
+  }
+
+  @override
+  void dispose() {
+    widget.keeper.removeListener(_onLink);
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (!mounted || !widget.keeper.online) return;
+    final id = ++_refreshId;
+    unawaited(_checkAccount(id));
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final list = await widget.client.listThreads(limit: 30);
+      if (!mounted || id != _refreshId) return;
+      setState(() {
+        _threads = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || id != _refreshId) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openChat(String threadId, String title, {bool resume = true, String? provider}) async {
+    if (!widget.keeper.online) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatPage(
+          client: widget.client,
+          keeper: widget.keeper,
+          threadId: threadId,
+          title: title,
+          cwd: widget.cwd,
+          resume: resume,
+          newChatModel: _model,
+          originalProvider: provider,
+        ),
+      ),
+    );
+    unawaited(_refresh());
+  }
+
+  Future<void> _newChat() async {
+    if (_creating || !widget.keeper.online) return;
+    setState(() => _creating = true);
+    try {
+      final id = await widget.client.startThread(widget.cwd, model: _model);
+      if (!mounted) return;
+      await _openChat(id, 'Новый чат', resume: false);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Ошибка: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  void _selectTab(int index) {
+    setState(() {
+      _tab = index;
+      if (index == 2 && widget.keeper.online) {
+        _catalog ??= widget.client.listModels();
+      }
+    });
+  }
+
+  Widget _history({bool recent = false}) {
+    if (_loading) return const LinearProgressIndicator();
+    if (_error != null) {
+      return ListTile(
+        title: const Text('Не удалось загрузить чаты'),
+        subtitle: Text(_error!),
+        trailing: IconButton(icon: const Icon(Icons.refresh),
+            tooltip: 'Повторить', onPressed: _refresh),
+      );
+    }
+    final q = _query.trim().toLowerCase();
+    final rows = recent ? _threads.take(5).toList() : _threads.where((t) =>
+        [threadTitle(t), t['preview'], t['cwd'], t['modelProvider'], t['model']]
+          .whereType<String>().any((v) => v.toLowerCase().contains(q))).toList();
+    if (rows.isEmpty) {
+      return Text(_threads.isEmpty ? 'Чатов пока нет' : 'Ничего не найдено');
+    }
+    return ListView.builder(
+      shrinkWrap: recent,
+      physics: recent ? const NeverScrollableScrollPhysics() : null,
+      itemCount: rows.length,
+      itemBuilder: (_, index) {
+        final t = rows[index];
+        final details = [t['modelProvider'], t['model'], t['cwd']]
+            .whereType<String>().where((v) => v.isNotEmpty).join(' · ');
+        return ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.chat_bubble_outline, color: _coral),
+          title: Text(threadTitle(t), maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: details.isEmpty ? null : Text(details, maxLines: 2,
+              overflow: TextOverflow.ellipsis),
+          onTap: widget.keeper.online ? () => _openChat(t['id'] as String,
+              threadTitle(t), provider: t['modelProvider'] as String?) : null,
+        );
+      },
+    );
+  }
+
+  Widget _home() => ListView(children: [
+    Text(greetingByTime(), style: Theme.of(context).textTheme.headlineSmall),
+    const SizedBox(height: 20),
+    Card(child: Column(children: [
+      ListTile(
+        leading: const Icon(Icons.dns_outlined),
+        title: const Text('Мой сервер'),
+        subtitle: Text(widget.cwd),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => _selectTab(3),
+      ),
+      const Divider(height: 1),
+      ListTile(
+        leading: const Icon(Icons.memory),
+        title: const Text('Модель для новых чатов'),
+        subtitle: Text(_model ?? 'По умолчанию на сервере'),
+        trailing: const Icon(Icons.expand_more),
+        onTap: () => _selectTab(2),
+      ),
+    ])),
+    const SizedBox(height: 12),
+    FilledButton.icon(
+      style: FilledButton.styleFrom(minimumSize: const Size(0, 52)),
+      onPressed: widget.keeper.online && !_creating ? _newChat : null,
+      icon: const Icon(Icons.add), label: const Text('Новый чат'),
+    ),
+    const SizedBox(height: 20),
+    Row(children: [
+      Expanded(child: Text('Недавние чаты',
+          style: Theme.of(context).textTheme.titleMedium)),
+      TextButton(onPressed: () => _selectTab(1), child: const Text('Все')),
+    ]),
+    _history(recent: true),
+  ]);
+
+  Widget _search(String hint, String value, ValueChanged<String> onChanged) =>
+      TextFormField(
+        key: ValueKey(hint), initialValue: value, onChanged: onChanged,
+        decoration: InputDecoration(hintText: hint,
+          prefixIcon: const Icon(Icons.search), filled: true, fillColor: _white,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+        ),
+      );
+
+  void _choose(String? model) {
+    setState(() {
+      _model = model;
+      _tab = 0;
+    });
+  }
+
+  Widget _models() => Column(children: [
+    _search('Найти модель', _modelQuery, (v) => setState(() => _modelQuery = v)),
+    Align(alignment: Alignment.centerLeft, child: FilterChip(
+      selected: _onlyFavorites, label: const Text('Избранные'),
+      onSelected: (v) => setState(() => _onlyFavorites = v),
+    )),
+    ListTile(
+      title: const Text('По умолчанию на сервере'),
+      subtitle: const Text('Выбор только для новых чатов до отключения'),
+      selected: _model == null, onTap: () => _choose(null),
+    ),
+    Expanded(child: FutureBuilder<List<Map<String, dynamic>>>(
+      future: _catalog,
+      builder: (_, snapshot) {
+        if (_catalog == null) return const Text('Нет связи с сервером');
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) return const Text('Каталог недоступен. Обновите список.');
+        final query = _modelQuery.trim().toLowerCase();
+        final models = snapshot.requireData.where((m) =>
+            (!_onlyFavorites || _favorites.contains(m['model'])) &&
+            '${m['displayName'] ?? ''} ${m['model']}'.toLowerCase().contains(query)).toList();
+        if (models.isEmpty) return const Text('Нет подходящих моделей');
+        return ListView.builder(
+          itemCount: models.length,
+          itemBuilder: (_, i) {
+            final id = models[i]['model'] as String;
+            final label = models[i]['displayName'] as String? ?? id;
+            final favorite = _favorites.contains(id);
+            return ListTile(
+              selected: id == _model,
+              leading: Icon(id == _model ? Icons.check_circle : Icons.circle_outlined),
+              title: Text(label), subtitle: label == id ? null : Text(id),
+              onTap: () => _choose(id),
+              trailing: IconButton(
+                tooltip: favorite ? 'Убрать из избранного' : 'В избранное',
+                icon: Icon(favorite ? Icons.star : Icons.star_border),
+                onPressed: () => setState(() {
+                  if (favorite) {
+                    _favorites.remove(id);
+                  } else {
+                    _favorites.add(id);
+                  }
+                }),
+              ),
+            );
+          },
+        );
+      },
+    )),
+  ]);
+
+  Widget _section() {
+    switch (_tab) {
+      case 1:
+        return Column(children: [
+          _search('Название, превью, проект', _query, (v) => setState(() => _query = v)),
+          const SizedBox(height: 12),
+          Expanded(child: _history()),
+        ]);
+      case 2:
+        return _models();
+      case 3:
+        return ListView(children: [
+          ListTile(leading: const Icon(Icons.dns_outlined),
+            title: const Text('Подключение'), subtitle: Text(widget.serverUrl)),
+          ListTile(leading: const Icon(Icons.folder_outlined),
+            title: const Text('Папка новых чатов'), subtitle: Text(widget.cwd)),
+          ListTile(leading: const Icon(Icons.forum_outlined),
+            title: const Text('Чаты в истории'),
+            subtitle: Text(_loading || _error != null ? '—' : '${_threads.length}')),
+        ]);
+      case 4:
+        return ListView(children: [
+          ListTile(leading: const Icon(Icons.info_outline),
+            title: const Text('О приложении'),
+            onTap: () => showAboutDialog(context: context,
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.1')),
+          ListTile(leading: const Icon(Icons.logout),
+            title: const Text('Отключиться'), onTap: widget.onDisconnect),
+        ]);
+      default:
+        return _home();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final online = widget.keeper.online;
+    return Scaffold(
+      appBar: AppBar(
+        centerTitle: false,
+        title: Text(const ['AI Лоцман', 'История', 'Каталог', 'Подключение', 'Настройки'][_tab]),
+        actions: [
+          if (_tab == 1) IconButton(tooltip: 'Новый чат', icon: const Icon(Icons.add),
+            onPressed: online && !_creating ? _newChat : null),
+          Text(online ? 'Онлайн' : 'Нет связи',
+              style: TextStyle(color: online ? _coral : _danger)),
+          IconButton(tooltip: 'Обновить', icon: const Icon(Icons.refresh),
+            onPressed: !online ? null : () {
+              if (_tab == 2) {
+                setState(() => _catalog = widget.client.listModels());
+              } else {
+                unawaited(_refresh());
+              }
+            }),
+        ],
+      ),
+      body: SafeArea(child: Column(children: [
+        ConnectionBanner(widget.keeper),
+        if (_needsProviderSetup && online && _tab == 0)
+          ListTile(
+            title: const Text('Сервер подключён, но доступ к модели не настроен'),
+            trailing: IconButton(tooltip: 'Проверить доступ',
+              onPressed: _refresh, icon: const Icon(Icons.refresh)),
+          ),
+        Expanded(child: Padding(padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+            child: _section())),
+      ])),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab, onDestinationSelected: _selectTab,
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Главная'),
+          NavigationDestination(icon: Icon(Icons.forum_outlined), label: 'Чаты'),
+          NavigationDestination(icon: Icon(Icons.memory), label: 'Модели'),
+          NavigationDestination(icon: Icon(Icons.dns_outlined), label: 'Сервер'),
+          NavigationDestination(icon: Icon(Icons.more_horiz), label: 'Ещё'),
+        ],
+      ),
+    );
+  }
+}

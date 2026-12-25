@@ -782,17 +782,51 @@ class CodexClient {
     return result['requiresOpenaiAuth'] == true && result['account'] == null;
   }
 
-  Future<List<Map<String, dynamic>>> listThreads({int limit = 30}) async {
-    final res = await request('thread/list', <String, dynamic>{'limit': limit});
-    final data = res['data'];
-    if (data is! List) return <Map<String, dynamic>>[];
-    return data
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
+  Future<List<Map<String, dynamic>>> _listPages(
+      String method, Map<String, dynamic> params, String key) async {
+    final rows = <String, Map<String, dynamic>>{};
+    final cursors = <String>{};
+    String? cursor;
+    final session = _session;
+    do {
+      final result = await request(method, {
+        ...params,
+        if (cursor != null) 'cursor': cursor,
+      });
+      if (session != _session) {
+        throw const CodexRpcException('Соединение изменилось');
+      }
+      final data = result['data'];
+      if (data is! List) {
+        throw const CodexRpcException('Сервер не вернул список');
+      }
+      for (final row in data.whereType<Map>()) {
+        final id = row[key];
+        if (id is String && id.trim().isNotEmpty) {
+          rows.putIfAbsent(id, () => Map<String, dynamic>.from(row));
+        }
+      }
+      final next = result['nextCursor'];
+      if (next == null || next == '') break;
+      if (next is! String || !cursors.add(next)) {
+        throw const CodexRpcException('Ошибка перехода к следующей странице');
+      }
+      cursor = next;
+    } while (true);
+    return rows.values.toList();
   }
 
-  Future<String> startThread(String cwd) async {
+  Future<List<Map<String, dynamic>>> listThreads({int limit = 30}) =>
+      _listPages('thread/list', {
+        'limit': limit,
+        'modelProviders': <String>[], // Пустой список явно включает всех провайдеров.
+        'sortKey': 'updated_at',
+      }, 'id');
+
+  Future<List<Map<String, dynamic>>> listModels() =>
+      _listPages('model/list', {'includeHidden': false}, 'model');
+
+  Future<String> startThread(String cwd, {String? model}) async {
     // thread/start берёт те же поля, что и у работающего телеграм-бота (Hermes):
     // cwd + опциональные developerInstructions/modelProvider/model + personality.
     // approvalPolicy/approvalsReviewer/sandbox не шлём: sandbox — строка enum
@@ -801,6 +835,7 @@ class CodexClient {
     final res = await request('thread/start', <String, dynamic>{
       'cwd': cwd,
       'personality': 'none',
+      if (model != null) 'model': model,
     });
     final thread = res['thread'];
     if (thread is Map && thread['id'] is String) {
@@ -809,10 +844,14 @@ class CodexClient {
     throw const CodexRpcException('Сервер не вернул id потока');
   }
 
-  Future<void> resumeThread(String threadId) async {
-    await request('thread/resume', <String, dynamic>{
+  Future<void> resumeThread(String threadId, {String? provider}) async {
+    final result = await request('thread/resume', <String, dynamic>{
       'threadId': threadId,
+      if (provider != null) 'modelProvider': provider,
     });
+    if (provider != null && result['modelProvider'] != provider) {
+      throw const CodexRpcException('Провайдер изменился. Отправка отключена.');
+    }
   }
 
   /// Поток целиком, включая ходы (для экрана истории).

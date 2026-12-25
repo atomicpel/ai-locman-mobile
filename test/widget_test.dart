@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class FakeClient extends CodexClient {
   final calls = <String>[];
   Map<String, dynamic>? lastTurn;
+  Map<String, dynamic>? lastStart;
+  bool loop = false;
   bool failTurns = false;
   bool customProvider = false;
 
@@ -30,7 +32,25 @@ class FakeClient extends CodexClient {
         'account': null,
       };
     }
+    if (method == 'thread/list') {
+      expect(params['modelProviders'], isEmpty);
+      expect(params['sortKey'], 'updated_at');
+      final first = params['cursor'] == null;
+      if (!first) expect(params['cursor'], 'next');
+      return {
+        'data': [
+          {'id': 'one', 'name': 'Первый', 'modelProvider': 'a'},
+          if (!first) {'id': 'two', 'name': 'Второй', 'modelProvider': 'b',
+            'preview': 'Интеграция'},
+        ],
+        if (first || loop) 'nextCursor': 'next',
+      };
+    }
+    if (method == 'model/list') {
+      return {'data': [{'model': 'vendor/example', 'displayName': 'Пример'}]};
+    }
     if (method == 'thread/start') {
+      lastStart = params;
       return {
         'thread': {'id': 'new'},
       };
@@ -67,6 +87,42 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  test('пагинация всех провайдеров без дублей и зацикливания', () async {
+    final client = FakeClient();
+    final rows = await client.listThreads();
+    expect(rows.map((t) => t['id']), ['one', 'two']);
+    client.loop = true;
+    await expectLater(client.listThreads(), throwsA(isA<CodexRpcException>()));
+    await expectLater(client.resumeThread('one', provider: 'a'),
+        throwsA(isA<CodexRpcException>()));
+  });
+
+  testWidgets('поиск по превью и выбор модели для нового чата', (tester) async {
+    final client = FakeClient()..customProvider = true;
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: HomePage(client: client, keeper: keeper, cwd: '/root',
+          serverUrl: 'ws://x', onDisconnect: () {}),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Чаты'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'интегр');
+    await tester.pumpAndSettle();
+    expect(find.text('Второй'), findsOneWidget);
+    expect(find.text('Первый'), findsNothing);
+    await tester.tap(find.text('Модели'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Пример'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Новый чат'));
+    await tester.pumpAndSettle();
+    expect(client.lastStart?['model'], 'vendor/example');
+    expect(client.calls, isNot(contains('thread/resume')));
+  });
+
   testWidgets('свой провайдер не требует входа в ChatGPT', (tester) async {
     final client = FakeClient();
     final keeper = ConnectionKeeper(client);

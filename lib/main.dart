@@ -10,23 +10,22 @@ import 'connection_keeper.dart';
 
 part 'approval_sheet.dart';
 
-// Дизайн — в стиле мобильного Claude (1.26.x):
-// тёплый кремовый фон, коралловый акцент, серифные заголовки,
-// боковая панель сессий, округлый композер снизу.
+part 'home_page.dart';
+
 const _defaultUrl = 'wss://chat.example.com';
 const _defaultCwd = '/root';
 
-const _cream = Color(0xFFFAF8F2);
+const _cream = Color(0xFFF5F8FA);
 const _white = Color(0xFFFFFFFF);
-const _warm = Color(0xFFF1EBDD);
-const _panelWarm = Color(0xFFF3EFE6);
-const _ink = Color(0xFF23201A);
-const _muted = Color(0xFF8A8578);
-const _line = Color(0xFFE7E1D3);
-const _coral = Color(0xFFD97757);
+const _warm = Color(0xFFDBECEC);
+const _panelWarm = Color(0xFFEAF1F5);
+const _ink = Color(0xFF102B3A);
+const _muted = Color(0xFF506572);
+const _line = Color(0xFFD7E3E8);
+const _coral = Color(0xFF006C68);
 const _danger = Color(0xFFC0392B);
 
-const _serif = 'Georgia';
+const _serif = 'sans-serif';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -70,48 +69,15 @@ class AiLocmanApp extends StatelessWidget {
   }
 }
 
-/// Звезда в стиле Claude: коралловый всполох из округлых лепестков.
-class ClaudeStar extends StatelessWidget {
+class LocmanMark extends StatelessWidget {
   final double size;
-  const ClaudeStar({super.key, this.size = 40});
+  const LocmanMark({super.key, required this.size});
 
   @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(painter: _ClaudeStarPainter()),
-    );
-  }
+  Widget build(BuildContext context) =>
+      Icon(Icons.explore, color: _coral, size: size);
 }
 
-class _ClaudeStarPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final paint = Paint()..color = _coral;
-    final petalWidth = size.width * 0.16;
-    final petalLength = size.width * 0.50;
-    final innerRadius = size.width * 0.07;
-    for (var i = 0; i < 8; i++) {
-      canvas.save();
-      canvas.translate(center.dx, center.dy);
-      canvas.rotate(i * math.pi / 4 + math.pi / 8);
-      final rect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(-petalWidth / 2, -petalLength, petalWidth,
-            petalLength - innerRadius),
-        Radius.circular(petalWidth / 2),
-      );
-      canvas.drawRRect(rect, paint);
-      canvas.restore();
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-/// Приветствие по времени суток, как на домашнем экране Claude.
 String greetingByTime() {
   final hour = DateTime.now().hour;
   if (hour < 5) return 'Доброй ночи, Павел';
@@ -120,7 +86,7 @@ String greetingByTime() {
   return 'Добрый вечер, Павел';
 }
 
-/// Пилюля с названием модели/сессии по центру шапки (как в Claude).
+/// Пилюля с названием модели/сессии по центру шапки.
 class TitlePill extends StatelessWidget {
   final String label;
   const TitlePill(this.label, {super.key});
@@ -137,7 +103,7 @@ class TitlePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const ClaudeStar(size: 16),
+          const LocmanMark(size: 16),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
@@ -345,7 +311,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
           children: [
-            const Center(child: ClaudeStar(size: 52)),
+            const Center(child: LocmanMark(size: 52)),
             const SizedBox(height: 16),
             const Text(
               'AI Лоцман',
@@ -427,365 +393,12 @@ String threadTitle(Map<String, dynamic> t) {
   return 'Сессия ${t['id'] ?? ''}';
 }
 
-/// Домашний экран в стиле Claude: приветствие + боковая панель сессий.
-class HomePage extends StatefulWidget {
-  final CodexClient client;
-  final ConnectionKeeper keeper;
-  final String cwd;
-  final String serverUrl;
-  final VoidCallback onDisconnect;
-  const HomePage({
-    super.key,
-    required this.client,
-    required this.keeper,
-    required this.cwd,
-    required this.serverUrl,
-    required this.onDisconnect,
-  });
-
-  @override
-  State createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
-  final _scaffoldKey = GlobalKey<ScaffoldState>();
-  List<Map<String, dynamic>> _threads = <Map<String, dynamic>>[];
-  bool _loading = true;
-  String? _error;
-  String _query = '';
-  bool _needsProviderSetup = false;
-  int _refreshId = 0;
-  bool _creating = false;
-
-  Future<void> _checkAccount(int id) async {
-    try {
-      final missing = await widget.client.needsProviderSetup();
-      if (mounted && id == _refreshId) setState(() => _needsProviderSetup = missing);
-    } on CodexRpcException {
-      // Старые серверы могут не поддерживать account/read.
-    } on Exception {
-      // Потерю связи показывает ConnectionBanner.
-    }
-  }
-  late int _generation = widget.keeper.generation;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.keeper.addListener(_onLink);
-    unawaited(_refresh());
-  }
-
-  void _onLink() {
-    if (widget.keeper.generation == _generation) return;
-    _generation = widget.keeper.generation;
-    unawaited(_refresh());
-  }
-
-  @override
-  void dispose() {
-    widget.keeper.removeListener(_onLink);
-    super.dispose();
-  }
-
-  Future<void> _refresh() async {
-    if (!mounted || !widget.keeper.online) return;
-    final id = ++_refreshId;
-    unawaited(_checkAccount(id));
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final list = await widget.client.listThreads(limit: 30);
-      if (!mounted || id != _refreshId) return;
-      setState(() {
-        _threads = list;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted || id != _refreshId) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
-    }
-  }
-
-  Future<void> _openChat(String threadId, String title, {bool resume = true}) async {
-    _scaffoldKey.currentState?.closeDrawer();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ChatPage(
-          client: widget.client,
-          keeper: widget.keeper,
-          threadId: threadId,
-          title: title,
-          cwd: widget.cwd,
-          resume: resume,
-        ),
-      ),
-    );
-    unawaited(_refresh());
-  }
-
-  Future<void> _newChat() async {
-    if (_creating || !widget.keeper.online) return;
-    _creating = true;
-    try {
-      final id = await widget.client.startThread(widget.cwd);
-      if (!mounted) return;
-      await _openChat(id, 'Новый чат', resume: false);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Ошибка: $e')));
-      }
-    } finally {
-      _creating = false;
-    }
-  }
-
-  List<Map<String, dynamic>> get _filtered {
-    if (_query.trim().isEmpty) return _threads;
-    final q = _query.trim().toLowerCase();
-    return _threads
-        .where((t) => threadTitle(t).toLowerCase().contains(q))
-        .toList();
-  }
-
-  Widget _drawer() {
-    return Drawer(
-      backgroundColor: _white,
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
-              child: Row(
-                children: [
-                  ClaudeStar(size: 22),
-                  SizedBox(width: 10),
-                  Text(
-                    'AI Лоцман',
-                    style: TextStyle(
-                      fontFamily: _serif,
-                      fontSize: 22,
-                      color: _ink,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: ListTile(
-                leading: Container(
-                  padding: const EdgeInsets.all(7),
-                  decoration: const BoxDecoration(
-                    color: _coral,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.edit_outlined,
-                      size: 16, color: _white),
-                ),
-                title: const Text('Новый чат',
-                    style: TextStyle(color: _ink, fontSize: 16)),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                onTap: _newChat,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: TextField(
-                onChanged: (v) => setState(() => _query = v),
-                decoration: InputDecoration(
-                  hintText: 'Поиск чатов',
-                  hintStyle: const TextStyle(color: _muted),
-                  prefixIcon:
-                      const Icon(Icons.search, color: _muted, size: 20),
-                  filled: true,
-                  fillColor: _panelWarm,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 14, 20, 6),
-              child: Text(
-                'НЕДАВНИЕ',
-                style: TextStyle(
-                    color: _muted, fontSize: 12, letterSpacing: 1.2),
-              ),
-            ),
-            Expanded(
-              child: _loading
-                  ? const Center(
-                      child: CircularProgressIndicator(
-                          color: _coral, strokeWidth: 2))
-                  : _error != null
-                      ? Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Text('Ошибка: $_error',
-                              style: const TextStyle(color: _danger)),
-                        )
-                      : _filtered.isEmpty
-                          ? const Padding(
-                              padding: EdgeInsets.all(20),
-                              child: Text('Чатов пока нет',
-                                  style: TextStyle(color: _muted)),
-                            )
-                          : ListView.builder(
-                              itemCount: _filtered.length,
-                              itemBuilder: (context, i) {
-                                final t = _filtered[i];
-                                final cwd = t['cwd'];
-                                return ListTile(
-                                  title: Text(
-                                    threadTitle(t),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: _ink),
-                                  ),
-                                  subtitle: Text(
-                                    cwd is String ? cwd : '',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: _muted),
-                                  ),
-                                  onTap: () => _openChat(
-                                      t['id'].toString(), threadTitle(t)),
-                                );
-                              },
-                            ),
-            ),
-            const Divider(color: _line, height: 1),
-            ListTile(
-              leading: const Icon(Icons.refresh, color: _muted),
-              title: const Text('Обновить список',
-                  style: TextStyle(color: _ink)),
-              onTap: _refresh,
-            ),
-            ListTile(
-              leading: const Icon(Icons.logout, color: _muted),
-              title: Text(widget.serverUrl,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: _muted, fontSize: 13)),
-              onTap: widget.onDisconnect,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _suggestion(IconData icon, String label, VoidCallback onTap) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: _white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: _line),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 18, color: _coral),
-            const SizedBox(width: 8),
-            Text(label, style: const TextStyle(color: _ink)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      key: _scaffoldKey,
-      drawer: _drawer(),
-      appBar: AppBar(
-        title: const TitlePill('Codex'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined, color: _ink),
-            onPressed: _newChat,
-            tooltip: 'Новый чат',
-          ),
-        ],
-      ),
-      body: Column(children: [
-        ConnectionBanner(widget.keeper),
-        Expanded(child: ListView(
-        padding: const EdgeInsets.fromLTRB(24, 64, 24, 24),
-        children: [
-          if (_needsProviderSetup && widget.keeper.online)
-            Card(
-              child: ListTile(
-                title: const Text('Сервер подключён, но доступ к модели не настроен'),
-                subtitle: const SelectableText(
-                    'Проверьте провайдера и API-ключ на сервере. Токен приложения менять не нужно.'),
-                onTap: _refresh,
-                trailing: IconButton(
-                  tooltip: 'Проверить доступ',
-                  icon: const Icon(Icons.refresh),
-                  onPressed: _refresh,
-                ),
-              ),
-            ),
-          const Center(child: ClaudeStar(size: 48)),
-          const SizedBox(height: 20),
-          Text(
-            greetingByTime(),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontFamily: _serif,
-              fontSize: 32,
-              color: _ink,
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Чем могу помочь?',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: _muted, fontSize: 16),
-          ),
-          const SizedBox(height: 32),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              _suggestion(Icons.edit_outlined, 'Новый чат', _newChat),
-              _suggestion(Icons.folder_open_outlined, widget.cwd, () {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                    content: Text('Рабочая папка: ${widget.cwd}')));
-              }),
-              _suggestion(Icons.history, 'Недавние чаты', () {
-                _scaffoldKey.currentState?.openDrawer();
-              }),
-            ],
-          ),
-        ],
-      )),
-      ]),
-    );
-  }
-}
-
 class ChatPage extends StatefulWidget {
   final CodexClient client;
   final ConnectionKeeper keeper;
   final String threadId;
+  final String? newChatModel;
+  final String? originalProvider;
   final String title;
   final String cwd;
   /// true — поток уже существовал, надо thread/resume перед открытием.
@@ -797,6 +410,8 @@ class ChatPage extends StatefulWidget {
     required this.client,
     required this.keeper,
     required this.threadId,
+    this.newChatModel,
+    this.originalProvider,
     required this.title,
     this.cwd = _defaultCwd,
     this.resume = true,
@@ -811,6 +426,7 @@ class _ChatPageState extends State<ChatPage> {
   final _scroll = ScrollController();
   var _log = ChatLog();
   late String _threadId = widget.threadId;
+  late String? _provider = widget.originalProvider;
   late String _title = widget.title;
 
   /// В потоке уже есть (или могли появиться) сообщения. Пустой новый поток
@@ -864,7 +480,7 @@ class _ChatPageState extends State<ChatPage> {
     });
     try {
       if (!_persisted) {
-        final id = await widget.client.startThread(widget.cwd);
+        final id = await widget.client.startThread(widget.cwd, model: widget.newChatModel);
         if (!mounted || generation != _generation) return;
         setState(() {
           _threadId = id;
@@ -873,7 +489,7 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       final threadId = _threadId;
-      await widget.client.resumeThread(threadId);
+      await widget.client.resumeThread(threadId, provider: _provider);
       if (!mounted || generation != _generation || threadId != _threadId) return;
       final thread = await widget.client.readThread(threadId);
       if (!mounted || generation != _generation || threadId != _threadId) {
@@ -893,9 +509,10 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _newChat() async {
     try {
-      final id = await widget.client.startThread(widget.cwd);
+      final id = await widget.client.startThread(widget.cwd, model: widget.newChatModel);
       if (!mounted) return;
       setState(() {
+        _provider = null;
         _log = ChatLog();
         _threadId = id;
         _title = 'Новый чат';
@@ -1089,7 +706,7 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const ClaudeStar(size: 44),
+            const LocmanMark(size: 44),
             const SizedBox(height: 16),
             const Text(
               'Чем могу помочь?',
