@@ -42,15 +42,6 @@ Future<void> until(bool Function() condition) async {
 }
 
 void main() {
-  test('отмена до открытия сокета не оставляет соединение', () async {
-    final pending = client.connect(server.url, 'token');
-    final cancelled = expectLater(pending, throwsA(isA<CodexRpcException>()));
-    await keeper.disconnect();
-    await cancelled;
-    expect(client.connected, isFalse);
-    expect(server.sockets, hasLength(1));
-  });
-
   late FakeServer server;
   late CodexClient client;
   late ConnectionKeeper keeper;
@@ -67,6 +58,16 @@ void main() {
     keeper.dispose();
     await client.close();
     await server.http.close(force: true);
+  });
+
+
+  test('отмена до открытия сокета не оставляет соединение', () async {
+    final pending = client.connect(server.url, 'token');
+    final cancelled = expectLater(pending, throwsA(isA<CodexRpcException>()));
+    await keeper.disconnect();
+    await cancelled;
+    expect(client.connected, isFalse);
+    expect(server.sockets, hasLength(1));
   });
 
   test('после обрыва переподключается сам', () async {
