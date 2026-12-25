@@ -20,12 +20,52 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  final _drafts = ChatDrafts();
   int _tab = 0;
   int _metricsRefresh = 0;
   String? _model;
   String _modelQuery = '';
   Future<List<Map<String, dynamic>>>? _catalog;
   final _favorites = <String>{};
+  bool _favoritesReady = false;
+  late final String _favoritesKey = _serverKey();
+
+  String _serverKey() {
+    final uri = Uri.parse(widget.serverUrl);
+    return 'favorites.v1:${uri.scheme}://${uri.host}:${uri.port}';
+  }
+
+  String _favoriteId(String id) => '${Uri.encodeComponent(_catalogProvider ?? '')}:$id';
+
+  Future<void> _loadFavorites() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      _favorites.addAll(prefs.getStringList(_favoritesKey) ?? const <String>[]);
+    } on Exception {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Не удалось прочитать избранное')));
+      return;
+    }
+    setState(() => _favoritesReady = true);
+  }
+
+  Future<void> _toggleFavorite(String key) async {
+    final updated = _favorites.toSet();
+    if (!updated.add(key)) updated.remove(key);
+    setState(() => _favoritesReady = false);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = await prefs.setStringList(_favoritesKey, updated.toList());
+      if (!saved) throw const FormatException();
+      _favorites..clear()..addAll(updated);
+    } on Exception {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось сохранить избранное')));
+    } finally {
+      if (mounted) setState(() => _favoritesReady = true);
+    }
+  }
   bool _onlyFavorites = false;
   bool _onlyFree = false;
   List<String> _providers = [];
@@ -77,6 +117,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     widget.keeper.addListener(_onLink);
+    unawaited(_loadFavorites());
     unawaited(_refresh());
   }
 
@@ -140,6 +181,7 @@ class _HomePageState extends State<HomePage> {
           newChatModel: _model,
           newChatProvider: _chosenProvider,
           originalProvider: resume ? provider : _chosenProvider,
+          drafts: _drafts,
         ),
       ),
     );
@@ -199,7 +241,8 @@ class _HomePageState extends State<HomePage> {
       itemCount: rows.length,
       itemBuilder: (_, index) {
         final t = rows[index];
-        final details = [t['modelProvider'], t['model'], t['cwd']]
+        final details = [if (_drafts.hasDraft(t['id'] as String)) 'Черновик',
+          t['modelProvider'], t['model'], t['cwd']]
             .whereType<String>().where((v) => v.isNotEmpty).join(' · ');
         return ListTile(
           contentPadding: EdgeInsets.zero,
@@ -400,7 +443,7 @@ class _HomePageState extends State<HomePage> {
         final query = _modelQuery.trim().toLowerCase();
         final models = snapshot.requireData.where((m) =>
             (!_onlyFree || (m['model'] as String).endsWith(':free')) &&
-            (!_onlyFavorites || _favorites.contains(m['model'])) &&
+            (!_onlyFavorites || _favorites.contains(_favoriteId(m['model'] as String))) &&
             '${m['displayName'] ?? ''} ${m['model']}'.toLowerCase().contains(query)).toList();
         if (models.isEmpty) return const Text('Нет подходящих моделей');
         return ListView.builder(
@@ -408,22 +451,18 @@ class _HomePageState extends State<HomePage> {
           itemBuilder: (_, i) {
             final id = models[i]['model'] as String;
             final label = models[i]['displayName'] as String? ?? id;
-            final favorite = _favorites.contains(id);
+            final key = _favoriteId(id);
+            final favorite = _favorites.contains(key);
+            final selected = id == _model && _catalogProvider == _chosenProvider;
             return ListTile(
-              selected: id == _model,
-              leading: Icon(id == _model ? Icons.check_circle : Icons.circle_outlined),
+              selected: selected,
+              leading: Icon(selected ? Icons.check_circle : Icons.circle_outlined),
               title: Text(label), subtitle: label == id ? null : Text(id),
               onTap: () => _choose(id),
               trailing: IconButton(
                 tooltip: favorite ? 'Убрать из избранного' : 'В избранное',
                 icon: Icon(favorite ? Icons.star : Icons.star_border),
-                onPressed: () => setState(() {
-                  if (favorite) {
-                    _favorites.remove(id);
-                  } else {
-                    _favorites.add(id);
-                  }
-                }),
+                onPressed: _favoritesReady ? () => _toggleFavorite(key) : null,
               ),
             );
           },
@@ -459,7 +498,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.8')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.9')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);

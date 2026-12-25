@@ -400,6 +400,19 @@ String threadTitle(Map<String, dynamic> t) {
   return 'Сессия ${t['id'] ?? ''}';
 }
 
+typedef _Draft = ({String text, List<Capability> choices});
+
+class ChatDrafts {
+  final _current = <String, _Draft>{};
+  final _pending = <String, List<_Draft>>{};
+
+  bool hasDraft(String thread) => _current.containsKey(thread) || _pending.containsKey(thread);
+
+  void _keep(String thread, _Draft draft) {
+    (_pending[thread] ??= []).add(draft);
+  }
+}
+
 class ChatPage extends StatefulWidget {
   final CodexClient client;
   final ConnectionKeeper keeper;
@@ -408,6 +421,7 @@ class ChatPage extends StatefulWidget {
   final String? newChatProvider;
   final String? originalProvider;
   final String? initialPrompt;
+  final ChatDrafts? drafts;
   final String title;
   final String cwd;
   /// true — поток уже существовал, надо thread/resume перед открытием.
@@ -423,6 +437,7 @@ class ChatPage extends StatefulWidget {
     this.newChatProvider,
     this.originalProvider,
     this.initialPrompt,
+    this.drafts,
     required this.title,
     this.cwd = _defaultCwd,
     this.resume = true,
@@ -434,6 +449,7 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
+  late final _drafts = widget.drafts ?? ChatDrafts();
   final _choices = <Capability>[];
   late String _skillCwd = widget.cwd;
   final _scroll = ScrollController();
@@ -456,9 +472,45 @@ class _ChatPageState extends State<ChatPage> {
   String? _error;
   StreamSubscription<Map<String, dynamic>>? _notifSub;
 
+  _Draft get _draft => (text: _input.text, choices: _choices.toList());
+
+  void _saveDraft() {
+    if (_input.text.isEmpty && _choices.isEmpty) {
+      _drafts._current.remove(_threadId);
+    } else {
+      _drafts._current[_threadId] = _draft;
+    }
+  }
+
+  void _restoreDraft(_Draft? draft) {
+    _choices.clear();
+    if (draft != null) _choices.addAll(draft.choices);
+    final text = draft?.text ?? '';
+    _input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _hasText = text.trim().isNotEmpty;
+  }
+
+  void _switchThread(String next) {
+    _saveDraft();
+    _threadId = next;
+    _restoreDraft(_drafts._current.remove(next));
+  }
+
+  void _recoverDraft() {
+    final pending = _drafts._pending[_threadId];
+    if (pending == null || pending.isEmpty) return;
+    setState(() {
+      final recovered = pending.removeAt(0);
+      if (_input.text.isNotEmpty || _choices.isNotEmpty) pending.add(_draft);
+      if (pending.isEmpty) _drafts._pending.remove(_threadId);
+      _restoreDraft(recovered);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _restoreDraft(_drafts._current.remove(_threadId));
     _input.addListener(() {
       final has = _input.text.trim().isNotEmpty;
       if (has != _hasText && mounted) setState(() => _hasText = has);
@@ -483,6 +535,7 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     widget.keeper.removeListener(_onLink);
     unawaited(_notifSub?.cancel());
+    _saveDraft();
     _input.dispose();
     _scroll.dispose();
     _showDown.dispose();
@@ -512,6 +565,8 @@ class _ChatPageState extends State<ChatPage> {
             model: widget.newChatModel, provider: widget.newChatProvider);
         if (!current()) return;
         setState(() {
+          final pending = _drafts._pending.remove(_threadId);
+          if (pending != null) _drafts._pending[id] = pending;
           _threadId = id;
           _ready = true;
         });
@@ -589,7 +644,7 @@ class _ChatPageState extends State<ChatPage> {
       if (!current()) return;
       setState(() {
         _openId++;
-        _threadId = id;
+        _switchThread(id);
         _title = 'Копия · $_title';
         _provider = provider;
         _persisted = true;
@@ -623,7 +678,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _newChat() async {
     if (_forking || _log.turnActive || !widget.keeper.online) return;
-    if (_hasText || _choices.isNotEmpty) {
+    if (!_persisted && (_hasText || _choices.isNotEmpty)) {
       _snack('Сначала отправьте или очистите черновик и выбранные навыки');
       return;
     }
@@ -639,8 +694,7 @@ class _ChatPageState extends State<ChatPage> {
         _provider = widget.newChatProvider;
         _expandedReplies.clear();
         _log = ChatLog();
-        _threadId = id;
-        _choices.clear();
+        _switchThread(id);
         _skillCwd = widget.cwd;
         _title = 'Новый чат';
         _persisted = false;
@@ -709,6 +763,8 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     final log = _log;
+    final thread = _threadId;
+    final drafts = _drafts;
     final clientId =
         'm-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 32)}';
     final choices = _choices.toList();
@@ -729,13 +785,19 @@ class _ChatPageState extends State<ChatPage> {
       final turnId = await widget.client.startTurn(_threadId, message, clientId, choices: choices);
       if (mounted) setState(() => log.turnAccepted(turnId));
     } catch (e) {
-      if (!mounted || !identical(log, _log)) return;
       if (!log.failLocalUser(clientId)) return;
-      setState(() {});
-      if (_input.text.isEmpty && _choices.isEmpty) {
-        _input.text = text;
-        _choices.addAll(choices);
+      final failed = (text: text, choices: choices);
+      if (!mounted || !identical(log, _log) || thread != _threadId) {
+        drafts._keep(thread, failed);
+        return;
       }
+      setState(() {
+        if (_input.text.isEmpty && _choices.isEmpty) {
+          _restoreDraft(failed);
+        } else {
+          drafts._keep(thread, failed);
+        }
+      });
       _snack('Ошибка: $e');
     }
   }
@@ -906,9 +968,9 @@ class _ChatPageState extends State<ChatPage> {
           child: Container(
             margin: const EdgeInsets.fromLTRB(48, 6, 16, 6),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
+            decoration: const BoxDecoration(
               color: _accent,
-              borderRadius: const BorderRadius.only(
+              borderRadius: BorderRadius.only(
                 topLeft: Radius.circular(22), topRight: Radius.circular(22),
                 bottomLeft: Radius.circular(22), bottomRight: Radius.circular(5),
               ),
@@ -1196,6 +1258,12 @@ class _ChatPageState extends State<ChatPage> {
                 ? (_ready ? _emptyState() : const SizedBox.shrink())
                 : _conversation(),
           ),
+          if (_ready && !_forking && _drafts._pending.containsKey(_threadId))
+            TextButton.icon(
+              icon: const Icon(Icons.restore),
+              label: Text('Другие черновики · ${_drafts._pending[_threadId]!.length}'),
+              onPressed: _recoverDraft,
+            ),
           if (_ready && !_forking && _choices.isNotEmpty)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,

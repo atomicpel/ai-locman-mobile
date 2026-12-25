@@ -1,3 +1,4 @@
+import 'dart:async' show Completer;
 import 'dart:convert';
 
 import 'package:ai_locman_mobile/codex_client.dart';
@@ -9,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeClient extends CodexClient {
   int cpuReads = 0;
+  bool failLoad = false;
   final calls = <String>[];
   Map<String, dynamic>? lastTurn;
   Map<String, dynamic>? lastStart;
@@ -17,6 +19,7 @@ class FakeClient extends CodexClient {
   Map<String, dynamic>? lastFork;
   bool failStart = false;
   bool failTurns = false;
+  Completer<void>? turnGate;
   bool customProvider = false;
 
   @override
@@ -84,10 +87,13 @@ class FakeClient extends CodexClient {
       return {'modelProvider': params['modelProvider'], 'thread': {'id': 'copy'}};
     }
     if (method == 'fs/readFile') {
+      if (failLoad && params['path'] == '/proc/loadavg') {
+        throw const CodexRpcException('Нет данных');
+      }
       final sample = switch (params['path']) {
         '/proc/stat' => cpuReads++ == 0 ? 'cpu  10 0 0 90 0 0 0 0 0 0'
             : 'cpu  35 0 0 155 10 0 0 0 5 0',
-        '/proc/meminfo' => 'MemTotal: 2048000 kB\nMemAvailable: 512000 kB',
+        '/proc/meminfo' => 'MemTotal: 2048000 kB\nMemAvailable: 512000 kB\nSwapTotal: 204800 kB\nSwapFree: 153600 kB',
         '/proc/uptime' => '90060.00 12.01',
         '/proc/loadavg' => '0.12 0.34 0.56 1/200 42',
         _ => null,
@@ -110,6 +116,7 @@ class FakeClient extends CodexClient {
       };
     }
     if (method == 'turn/start') {
+      if (turnGate != null) await turnGate!.future;
       if (failTurns) throw const CodexRpcException('сбой');
       lastTurn = params;
       return {
@@ -141,6 +148,30 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
+
+  testWidgets('избранное сохраняется только на своём сервере', (tester) async {
+    final client = FakeClient()..customProvider = true;
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    Future<void> catalog(String server) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(MaterialApp(home: HomePage(client: client,
+          keeper: keeper, cwd: '/root', serverUrl: server, onDisconnect: () {})));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Модели'));
+      await tester.pumpAndSettle();
+    }
+    await catalog('ws://x');
+    await tester.tap(find.byTooltip('В избранное').first);
+    await tester.pumpAndSettle();
+    await catalog('ws://x');
+    expect(find.byTooltip('Убрать из избранного'), findsOneWidget);
+    await catalog('ws://y');
+    expect(find.byTooltip('Убрать из избранного'), findsNothing);
+  });
+
   group('Отправка с HomePage', () {
     const prompt = 'Проверь проект';
     final input = find.byWidgetPredicate((widget) =>
@@ -275,10 +306,17 @@ void main() {
     expect(find.text('1500 из 2000 МиБ (75%)'), findsOneWidget);
     expect(find.text('0.12 / 0.34 / 0.56'), findsOneWidget);
     expect(find.text('1 д 1 ч 1 мин'), findsOneWidget);
+    expect(find.text('50 из 200 МиБ (25%)'), findsOneWidget);
+    client.failLoad = true;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('0.12 / 0.34 / 0.56'), findsNothing);
+    expect(find.text('50 из 200 МиБ (25%)'), findsOneWidget);
+    expect(find.text('1500 из 2000 МиБ (75%)'), findsOneWidget);
     await tester.tap(find.text('Главная'));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 6));
-    expect(client.cpuReads, 2);
+    expect(client.cpuReads, 3);
   });
 
   testWidgets('GitHub готовит черновик и запрашивает подтверждение у пользователя', (tester) async {
@@ -548,6 +586,57 @@ void main() {
     expect(client.calls, contains('turn/start'));
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
         'важное');
+  });
+
+  testWidgets('поздний отказ не стирает новый черновик и не повторяет отправку', (tester) async {
+    final gate = Completer<void>();
+    final client = await openChat(tester)
+      ..turnGate = gate
+      ..failTurns = true;
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'Первое');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    await tester.enterText(field, 'Второе');
+    gate.complete();
+    await tester.pumpAndSettle();
+    String current() => tester.widget<TextField>(field).controller!.text;
+    expect(current(), 'Второе');
+    final recovery = find.text('Другие черновики · 1');
+    await tester.tap(recovery);
+    await tester.pump();
+    expect(current(), 'Первое');
+    await tester.tap(recovery);
+    await tester.pump();
+    expect(current(), 'Второе');
+    expect(client.calls.where((method) => method == 'turn/start'), hasLength(1));
+  });
+
+  testWidgets('черновик доступен только в исходной истории', (tester) async {
+    final client = FakeClient();
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    final drafts = ChatDrafts();
+    Future<void> showThread(String id) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(MaterialApp(home: ChatPage(
+        client: client, keeper: keeper, threadId: id, title: id, drafts: drafts,
+      )));
+      await tester.pumpAndSettle();
+    }
+    final field = find.byType(TextField);
+    await showThread('one');
+    await tester.enterText(field, 'Для первого');
+    await showThread('two');
+    expect(drafts.hasDraft('one'), isTrue);
+    expect(drafts.hasDraft('two'), isFalse);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.enterText(field, 'Для второго');
+    await showThread('one');
+    expect(tester.widget<TextField>(field).controller!.text, 'Для первого');
+    expect(client.calls, isNot(contains('turn/start')));
   });
 
   testWidgets('«Новый чат» в меню создаёт новый поток', (tester) async {
