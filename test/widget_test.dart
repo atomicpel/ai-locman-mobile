@@ -6,6 +6,7 @@ import 'package:ai_locman_mobile/connection_keeper.dart';
 import 'package:ai_locman_mobile/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeClient extends CodexClient {
@@ -132,7 +133,7 @@ class FakeClient extends CodexClient {
       handleMessage(jsonEncode({'method': method, 'params': params}));
 }
 
-Future<FakeClient> openChat(WidgetTester tester) async {
+Future<FakeClient> openChat(WidgetTester tester, {XFile? image}) async {
   final client = FakeClient();
   final keeper = ConnectionKeeper(client);
   await keeper.connect('ws://x', 't');
@@ -143,14 +144,51 @@ Future<FakeClient> openChat(WidgetTester tester) async {
       keeper: keeper,
       threadId: 't1',
       title: 'Чат',
+      pickImage: () async => image,
       resume: false,
     ),
   ));
   return client;
 }
 
+const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+Future<void> attach(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Ещё'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Прикрепить скриншот или фото'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
+
+  testWidgets('скриншот отправляется без подписи только по кнопке', (tester) async {
+    final client = await openChat(tester, image: XFile.fromData(base64Decode(pixel)));
+    await attach(tester);
+    expect(find.byTooltip('Удалить изображение'), findsOneWidget);
+    expect(client.lastTurn, isNull);
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    expect(client.lastTurn!['input'], [{'type': 'image', 'url': 'data:image/png;base64,$pixel'}]);
+    expect(find.byTooltip('Удалить изображение'), findsNothing);
+  });
+
+  testWidgets('после отказа можно удалить снимок и отправить только текст', (tester) async {
+    final client = await openChat(tester, image: XFile.fromData(base64Decode(pixel)))
+      ..failTurns = true;
+    await attach(tester);
+    await tester.enterText(find.byType(TextField), 'Ошибка');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Удалить изображение'));
+    await tester.pump();
+    client.failTurns = false;
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    expect(client.lastTurn!['input'], [{'type': 'text', 'text': 'Ошибка'}]);
+  });
 
   testWidgets('три быстрых открытия истории создают один экран', (tester) async {
     final client = FakeClient()..customProvider = true;

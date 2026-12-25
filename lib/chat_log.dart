@@ -2,6 +2,9 @@
 /// Чистый Dart без Flutter, чтобы логику можно было проверять тестами.
 enum EntryKind { user, assistant, command, system, error, agent }
 
+String userMessageLabel(String text, bool hasImage) =>
+    hasImage ? ['[Изображение]', if (text.isNotEmpty) text].join('\n') : text;
+
 String _agentStatus(dynamic status) => switch (status) {
       'pendingInit' => 'подготовка',
       'running' || 'inProgress' => 'в работе',
@@ -209,11 +212,14 @@ class ChatLog {
     switch (item['type']) {
       case 'userMessage':
         final content = item['content'];
-        final text = <String>[
+        final hasImage = content is List && content.any((part) =>
+            part is Map && (part['type'] == 'image' || part['type'] == 'localImage'));
+        final body = <String>[
           if (content is List)
             for (final c in content)
               if (c is Map && c['text'] is String) c['text'] as String,
         ].join();
+        final text = userMessageLabel(body, hasImage);
         if (text.isEmpty) return;
         final clientId = item['clientId'];
         for (final e in entries) {

@@ -11,6 +11,15 @@ Map<String, dynamic> userItem(String id, String? clientId, String text) => {
     };
 
 void main() {
+  test('снимок без подписи не теряется в истории и не выводит данные', () {
+    final log = ChatLog();
+    log.apply('item/started', {'item': {
+      ...userItem('img', null, ''),
+      'content': [{'type': 'image', 'url': 'data:image/png;base64,AAAA'}],
+    }});
+    expect(log.entries.single.text, '[Изображение]');
+  });
+
   test('события агентов обновляют одну карточку и сохраняют результат', () {
     final log = ChatLog();
     final item = <String, dynamic>{

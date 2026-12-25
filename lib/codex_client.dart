@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'agent_descriptions.dart';
 import 'approvals.dart';
@@ -214,10 +215,11 @@ List<int> encodeWsFrame(int opcode, List<int> payload, List<int> maskKey) {
     }
   }
   out.addAll(maskKey);
-  for (var i = 0; i < payload.length; i++) {
-    out.add(payload[i] ^ maskKey[i % 4]);
+  final frame = Uint8List(out.length + len)..setAll(0, out);
+  for (var index = 0; index < len; index++) {
+    frame[out.length + index] = payload[index] ^ maskKey[index % 4];
   }
-  return out;
+  return frame;
 }
 
 /// Транспорт текстовых сообщений поверх WebSocket.
@@ -618,7 +620,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.10',
+            'version': '2.0.0-dev.11',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -951,14 +953,15 @@ class CodexClient {
   /// сообщение, когда сервер пришлёт его обратно.
   Future<String?> startTurn(
       String threadId, String text, String clientMessageId,
-      {List<Capability> choices = const []}) async {
+      {List<Capability> choices = const [], String? imageUrl}) async {
     final res = await request('turn/start', <String, dynamic>{
       'threadId': threadId,
       'clientUserMessageId': clientMessageId,
       'approvalPolicy': 'on-request',
       'approvalsReviewer': 'user',
       'input': <Map<String, dynamic>>[
-        <String, dynamic>{'type': 'text', 'text': text},
+        if (text.isNotEmpty) {'type': 'text', 'text': text},
+        if (imageUrl != null) {'type': 'image', 'url': imageUrl},
         for (final choice in choices)
           if (!choice.agent)
             {'type': 'skill', 'name': choice.name, 'path': choice.path},

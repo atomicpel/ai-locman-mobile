@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -400,7 +403,12 @@ String threadTitle(Map<String, dynamic> t) {
   return 'Сессия ${t['id'] ?? ''}';
 }
 
-typedef _Draft = ({String text, List<Capability> choices});
+typedef _Attachment = ({Uint8List bytes, String mime});
+typedef _Draft = ({String text, List<Capability> choices, _Attachment? image});
+
+Future<XFile?> _gallery() => ImagePicker().pickImage(
+    source: ImageSource.gallery, maxWidth: 2048, maxHeight: 4096,
+    imageQuality: 92, requestFullMetadata: false);
 
 class ChatDrafts {
   final _current = <String, _Draft>{};
@@ -422,6 +430,7 @@ class ChatPage extends StatefulWidget {
   final String? originalProvider;
   final String? initialPrompt;
   final ChatDrafts? drafts;
+  final Future<XFile?> Function() pickImage;
   final String title;
   final String cwd;
   /// true — поток уже существовал, надо thread/resume перед открытием.
@@ -438,6 +447,7 @@ class ChatPage extends StatefulWidget {
     this.originalProvider,
     this.initialPrompt,
     this.drafts,
+    this.pickImage = _gallery,
     required this.title,
     this.cwd = _defaultCwd,
     this.resume = true,
@@ -451,6 +461,10 @@ class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
   late final _drafts = widget.drafts ?? ChatDrafts();
   final _choices = <Capability>[];
+  _Attachment? _image;
+  bool _picking = false;
+  bool get _canSend => _hasText || _image != null;
+  bool get _draftEmpty => _input.text.isEmpty && _choices.isEmpty && _image == null;
   late String _skillCwd = widget.cwd;
   final _scroll = ScrollController();
   final _showDown = ValueNotifier(false);
@@ -472,10 +486,10 @@ class _ChatPageState extends State<ChatPage> {
   String? _error;
   StreamSubscription<Map<String, dynamic>>? _notifSub;
 
-  _Draft get _draft => (text: _input.text, choices: _choices.toList());
+  _Draft get _draft => (text: _input.text, choices: _choices.toList(), image: _image);
 
   void _saveDraft() {
-    if (_input.text.isEmpty && _choices.isEmpty) {
+    if (_draftEmpty) {
       _drafts._current.remove(_threadId);
     } else {
       _drafts._current[_threadId] = _draft;
@@ -483,6 +497,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _restoreDraft(_Draft? draft) {
+    _image = draft?.image;
     _choices.clear();
     if (draft != null) _choices.addAll(draft.choices);
     final text = draft?.text ?? '';
@@ -501,7 +516,7 @@ class _ChatPageState extends State<ChatPage> {
     if (pending == null || pending.isEmpty) return;
     setState(() {
       final recovered = pending.removeAt(0);
-      if (_input.text.isNotEmpty || _choices.isNotEmpty) pending.add(_draft);
+    if (!_draftEmpty) pending.add(_draft);
       if (pending.isEmpty) _drafts._pending.remove(_threadId);
       _restoreDraft(recovered);
     });
@@ -678,7 +693,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _newChat() async {
     if (_forking || _log.turnActive || !widget.keeper.online) return;
-    if (!_persisted && (_hasText || _choices.isNotEmpty)) {
+    if (!_persisted && (_canSend || _choices.isNotEmpty)) {
       _snack('Сначала отправьте или очистите черновик и выбранные навыки');
       return;
     }
@@ -755,9 +770,42 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _sendText(String raw) async {
+  Future<void> _pickImage() async {
+    if (_picking) return;
+    _picking = true;
+    final thread = _threadId;
+    bool current() => mounted && thread == _threadId;
+    try {
+      final file = await widget.pickImage();
+      if (file == null || !current()) return;
+      const limit = 4 * 1024 * 1024;
+      if (await file.length() > limit) {
+        if (current()) _snack('Изображение больше 4 МБ. Обрежьте снимок и повторите.');
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (!current()) return;
+      final mime = switch (bytes) {
+        [137, 80, 78, 71, 13, 10, 26, 10, ...] => 'image/png',
+        [255, 216, 255, ...] => 'image/jpeg',
+        [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ...] => 'image/webp',
+        _ => null,
+      };
+      if (mime == null) {
+        _snack('Выберите снимок PNG, JPEG или WebP');
+        return;
+      }
+      setState(() => _image = (bytes: bytes, mime: mime));
+    } on Exception {
+      if (current()) _snack('Не удалось открыть изображение. Попробуйте ещё раз.');
+    } finally {
+      _picking = false;
+    }
+  }
+
+  Future<void> _sendText(String raw, {_Attachment? image}) async {
     final text = raw.trim();
-    if (text.isEmpty || _log.turnActive) return;
+    if ((text.isEmpty && image == null) || _log.turnActive) return;
     if (!_ready || _forking || !widget.keeper.online) {
       _snack('Нет связи с чатом, сообщение не отправлено');
       return;
@@ -777,22 +825,25 @@ class _ChatPageState extends State<ChatPage> {
     if (_input.text.trim() == text) _input.clear();
     setState(() {
       _choices.clear();
-      log.addLocalUser(message, clientId);
+      if (image != null) _image = null;
+      log.addLocalUser(userMessageLabel(message, image != null), clientId);
       _persisted = true;
     });
     _scrollDown();
     try {
-      final turnId = await widget.client.startTurn(_threadId, message, clientId, choices: choices);
+      final turnId = await widget.client.startTurn(thread, message, clientId,
+          choices: choices, imageUrl: image == null ? null
+              : 'data:${image.mime};base64,${base64Encode(image.bytes)}');
       if (mounted) setState(() => log.turnAccepted(turnId));
     } catch (e) {
       if (!log.failLocalUser(clientId)) return;
-      final failed = (text: text, choices: choices);
+      final failed = (text: text, choices: choices, image: image);
       if (!mounted || !identical(log, _log) || thread != _threadId) {
         drafts._keep(thread, failed);
         return;
       }
       setState(() {
-        if (_input.text.isEmpty && _choices.isEmpty) {
+        if (_draftEmpty) {
           _restoreDraft(failed);
         } else {
           drafts._keep(thread, failed);
@@ -802,7 +853,7 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _send() => _sendText(_input.text);
+  Future<void> _send() => _sendText(_input.text, image: _image);
 
   Future<void> _stop() async {
     final turnId = _log.turnId;
@@ -881,6 +932,11 @@ class _ChatPageState extends State<ChatPage> {
         child: ListView(
           shrinkWrap: true,
           children: [
+            ListTile(
+              leading: const Icon(Icons.photo_outlined, color: _ink),
+              title: Text(_image == null ? 'Прикрепить скриншот или фото' : 'Заменить изображение'),
+              onTap: () => Navigator.of(ctx).pop<VoidCallback>(_pickImage),
+            ),
             ListTile(
               leading: const Icon(Icons.groups_outlined, color: _ink),
               title: const Text('Агенты и навыки'),
@@ -1150,7 +1206,7 @@ class _ChatPageState extends State<ChatPage> {
         decoration: BoxDecoration(
           color: _panelWarm,
           borderRadius: BorderRadius.circular(28),
-          border: Border.all(color: _hasText ? _accent : _line),
+          border: Border.all(color: _canSend ? _accent : _line),
           boxShadow: const [
             BoxShadow(
               color: Color(0x14000000),
@@ -1184,7 +1240,7 @@ class _ChatPageState extends State<ChatPage> {
                 onSubmitted: (_) => _send(),
               ),
             ),
-            if (!_hasText && !_log.turnActive && MediaQuery.sizeOf(context).width >= 350)
+            if (!_canSend && !_log.turnActive && MediaQuery.sizeOf(context).width >= 350)
               IconButton(
                 tooltip: 'Выбрать агентов и навыки',
                 icon: const Icon(Icons.groups_outlined, color: _accent),
@@ -1199,9 +1255,9 @@ class _ChatPageState extends State<ChatPage> {
               )
             else
               _actionButton(
-                onTap: _hasText ? _send : null,
+                onTap: _canSend ? _send : null,
                 icon: Icons.arrow_upward,
-                color: _hasText ? _accent : _line,
+                color: _canSend ? _accent : _line,
                 tooltip: 'Отправить',
               ),
           ],
@@ -1273,10 +1329,17 @@ class _ChatPageState extends State<ChatPage> {
               label: Text('Другие черновики · ${_drafts._pending[_threadId]!.length}'),
               onPressed: _recoverDraft,
             ),
-          if (_ready && !_forking && _choices.isNotEmpty)
+          if (_ready && !_forking && (_choices.isNotEmpty || _image != null))
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(children: [
+                if (_image case final image?) ...[
+                  Image.memory(image.bytes, width: 64, height: 64, cacheWidth: 144,
+                      semanticLabel: 'Прикреплённое изображение',
+                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined)),
+                  IconButton(tooltip: 'Удалить изображение', icon: const Icon(Icons.close),
+                      onPressed: () => setState(() => _image = null)),
+                ],
                 for (final choice in _choices)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
