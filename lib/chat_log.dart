@@ -1,6 +1,17 @@
 /// Состояние одного чата: история, стриминг, статус хода.
 /// Чистый Dart без Flutter, чтобы логику можно было проверять тестами.
-enum EntryKind { user, assistant, command, system, error }
+enum EntryKind { user, assistant, command, system, error, agent }
+
+String _agentStatus(dynamic status) => switch (status) {
+      'pendingInit' => 'подготовка',
+      'running' || 'inProgress' => 'в работе',
+      'completed' => 'завершено',
+      'failed' || 'errored' => 'ошибка',
+      'interrupted' => 'прервано',
+      'shutdown' => 'остановлен',
+      'notFound' => 'не найден',
+      _ => status?.toString() ?? 'статус неизвестен',
+    };
 
 class ChatEntry {
   final EntryKind kind;
@@ -259,6 +270,38 @@ class ChatLog {
                 if (c is Map) '• ${c['path']}',
           ].join('\n'),
         ));
+      case 'collabAgentToolCall':
+        final action = switch (item['tool']) {
+          'spawnAgent' => 'Запуск агента',
+          'sendInput' || 'sendMessage' => 'Сообщение агенту',
+          'resumeAgent' => 'Возобновление работы агента',
+          'wait' => 'Ожидание агентов',
+          'closeAgent' => 'Закрытие агента',
+          'followupTask' => 'Дополнительная задача',
+          'interruptAgent' => 'Остановка агента',
+          'listAgents' => 'Список агентов',
+          _ => 'Действие агента',
+        };
+        final states = item['agentsStates'];
+        final receivers = item['receiverThreadIds'];
+        final details = <String>[
+          if (item['model'] != null) 'Модель: ${item['model']}',
+          if (item['prompt'] != null) '${item['prompt']}',
+        ];
+        for (final receiver in <dynamic>{
+          if (receivers is List) ...receivers,
+          if (states is Map) ...states.keys,
+        }) {
+          final state = states is Map ? states[receiver] : null;
+          details.add(state is Map
+              ? '$receiver · ${_agentStatus(state['status'])}'
+              : '$receiver');
+          if (state is Map && state['message'] is String) {
+            details.add(state['message'] as String);
+          }
+        }
+        _put(ChatEntry(EntryKind.agent, id, '$action · ${_agentStatus(status)}',
+            output: details.join('\n\n')));
       case 'mcpToolCall':
         _put(ChatEntry(
           EntryKind.system,

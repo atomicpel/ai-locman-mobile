@@ -28,6 +28,19 @@ class FakeClient extends CodexClient {
       String method, Map<String, dynamic> params,
       {Duration timeout = const Duration(seconds: 120)}) async {
     calls.add(method);
+    if (method == 'skills/list') {
+      return {'data': [{'skills': [
+        {'enabled': true, 'name': 'design', 'path': '/design/SKILL.md'},
+        {'enabled': false, 'name': 'disabled', 'path': '/disabled/SKILL.md'},
+      ]}]};
+    }
+    if (method == 'fs/readDirectory') {
+      return {'entries': [
+        {'fileName': 'architect.md', 'isFile': true},
+        {'fileName': 'reviewer.toml', 'isFile': true},
+        {'fileName': '../bad.md', 'isFile': true},
+      ]};
+    }
     if (method == 'account/read') {
       return {
         'requiresOpenaiAuth': !customProvider,
@@ -113,6 +126,23 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('GitHub готовит черновик и запрашивает подтверждение у пользователя', (tester) async {
+    final client = await openChat(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Push в GitHub'));
+    await tester.pumpAndSettle();
+    expect(client.lastTurn, isNull);
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    final turn = client.lastTurn!;
+    expect(turn['approvalPolicy'], 'on-request');
+    expect(turn['approvalsReviewer'], 'user');
+    expect(turn.containsKey('sandboxPolicy'), isFalse);
+    expect(turn['input'].first['text'], contains('require_escalated'));
+  });
+
   testWidgets('ответ свёрнут во время генерации, короткий итог виден', (tester) async {
     final client = await openChat(tester);
     client.notify('turn/started', {'threadId': 't1', 'turn': {'id': 'turn'}});
@@ -154,6 +184,34 @@ void main() {
     await tester.tap(find.text('Свернуть'));
     await tester.pumpAndSettle();
     expect(find.text('Читать полностью'), findsOneWidget);
+  });
+
+  testWidgets('выбор агента и навыка не отправляет запрос до подтверждения', (tester) async {
+    final client = await openChat(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты и навыки'));
+    await tester.pumpAndSettle();
+    expect(find.text('disabled'), findsNothing);
+    await tester.tap(find.text('design'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Агенты'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    await tester.tap(find.text('architect'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('К сообщению (2)'));
+    await tester.pumpAndSettle();
+    expect(client.lastTurn, isNull);
+    await tester.enterText(find.byType(TextField), 'Проверь проект');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    final input = client.lastTurn!['input'] as List;
+    expect(input.first['text'], contains('/root/.codex/agents/architect.md'));
+    expect(input.last, {'type': 'skill', 'name': 'design', 'path': '/design/SKILL.md'});
+    expect(find.byType(InputChip), findsNothing);
   });
 
   for (final failure in ['active writer', 'no longer configured']) {
