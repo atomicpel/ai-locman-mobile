@@ -139,6 +139,58 @@ Future<FakeClient> openChat(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('жирная ссылка отображается без разметки, локальный URI не открывается', (tester) async {
+    final client = await openChat(tester);
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'agentMessage', 'id': 'answer',
+      'text': '**[📥 Скачать APK](https://github.com/example)**\n\n'
+          'Открыть **GitHub Releases**\n\n[Локальный файл](file:///tmp/example)',
+    }});
+    await tester.pumpAndSettle();
+    expect(find.text('📥 Скачать APK', findRichText: true), findsWidgets);
+    expect(find.textContaining('**', findRichText: true), findsNothing);
+    expect(find.textContaining('https://github.com/example', findRichText: true), findsNothing);
+    await tester.tap(find.text('Локальный файл', findRichText: true).last);
+    await tester.pump();
+    expect(find.text('Не удалось открыть ссылку в браузере'), findsOneWidget);
+  });
+
+  testWidgets('превью ответа не показывает синтаксис ссылки', (tester) async {
+    final client = await openChat(tester);
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'agentMessage', 'id': 'long',
+      'text': '**[Скачать APK](https://github.com/example)**\n\n${List.filled(60, 'текст').join(' ')}',
+    }});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Скачать APK'), findsOneWidget);
+    expect(find.textContaining('**['), findsNothing);
+  });
+
+  testWidgets('кнопка возвращает к последнему сообщению и исчезает', (tester) async {
+    final client = await openChat(tester);
+    final down = find.byTooltip('К последнему сообщению');
+    for (var index = 0; index < 35; index++) {
+      client.notify('item/completed', {'threadId': 't1', 'item': {
+        'type': 'userMessage', 'id': 'msg-$index',
+        'content': [{'type': 'text', 'text': 'Сообщение $index'}],
+      }});
+    }
+    await tester.pumpAndSettle();
+    expect(down, findsNothing);
+    await tester.drag(find.byType(ListView), const Offset(0, 750));
+    await tester.pumpAndSettle();
+    expect(down, findsOneWidget);
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'agentMessage', 'id': 'latest', 'text': 'Последний ответ',
+    }});
+    await tester.pumpAndSettle();
+    expect(down, findsOneWidget);
+    await tester.tap(down);
+    await tester.pumpAndSettle();
+    expect(find.text('Последний ответ').hitTestable(), findsOneWidget);
+    expect(down, findsNothing);
+  });
+
   testWidgets('Сервер: метрики Linux обновляются только на вкладке', (tester) async {
     final client = FakeClient()..customProvider = true;
     final keeper = ConnectionKeeper(client);

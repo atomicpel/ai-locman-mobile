@@ -103,7 +103,7 @@ class _ReplyCard extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text('${selection.kind} · ${selection.name}',
                     style: const TextStyle(color: _accent, fontWeight: FontWeight.w600)),
-                Text(selection.reason, style: const TextStyle(color: _ink)),
+                _ChatMarkdown(selection.reason),
               ],
             ]),
           ),
@@ -158,7 +158,7 @@ class _ReplyCard extends StatelessWidget {
                     style: const TextStyle(color: _danger)),
                 if (long && !expanded) ...[
                   const SizedBox(height: 10),
-                  Text(text, maxLines: 3, overflow: TextOverflow.ellipsis,
+                  Text(_ChatMarkdown.preview(text), maxLines: 3, overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: _ink, fontSize: 16, height: 1.45)),
                   const SizedBox(height: 8),
                   const Text('Читать полностью', style: TextStyle(color: _accent,

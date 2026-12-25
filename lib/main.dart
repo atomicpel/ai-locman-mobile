@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'chat_log.dart';
 import 'codex_client.dart';
@@ -11,6 +14,7 @@ import 'server_metrics.dart';
 
 part 'approval_sheet.dart';
 part 'chat_spoiler.dart';
+part 'chat_markdown.dart';
 part 'home_page.dart';
 part 'capability_picker.dart';
 
@@ -430,6 +434,7 @@ class _ChatPageState extends State<ChatPage> {
   final _choices = <Capability>[];
   late String _skillCwd = widget.cwd;
   final _scroll = ScrollController();
+  final _showDown = ValueNotifier(false);
   var _log = ChatLog();
   final _expandedReplies = <(int, bool)>{};
   late String _threadId = widget.threadId;
@@ -470,6 +475,7 @@ class _ChatPageState extends State<ChatPage> {
     unawaited(_notifSub?.cancel());
     _input.dispose();
     _scroll.dispose();
+    _showDown.dispose();
     super.dispose();
   }
 
@@ -582,6 +588,7 @@ class _ChatPageState extends State<ChatPage> {
         _error = null;
         _expandedReplies.clear();
         _log = ChatLog();
+        _showDown.value = false;
       });
       try {
         final thread = await widget.client.readThread(id);
@@ -641,7 +648,7 @@ class _ChatPageState extends State<ChatPage> {
     if (_log.apply(
         msg['method'].toString(), Map<String, dynamic>.from(params))) {
       setState(() {});
-      if (!_scroll.hasClients || _scroll.position.extentAfter < 72) {
+      if (!_scroll.hasClients || _scroll.position.extentAfter < 24) {
         _scrollDown();
       }
     }
@@ -649,14 +656,30 @@ class _ChatPageState extends State<ChatPage> {
 
   void _scrollDown() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
-      }
+      if (mounted && _scroll.hasClients) unawaited(_goToLatest());
     });
+  }
+
+  Future<void> _goToLatest() async {
+    final position = _scroll.position;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      position.jumpTo(position.maxScrollExtent);
+    } else {
+      await position.animateTo(position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+    }
+    for (var attempt = 0; attempt < 4; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !_scroll.hasClients || _scroll.position != position ||
+          position.isScrollingNotifier.value || position.extentAfter < 1) return;
+      position.jumpTo(position.maxScrollExtent);
+    }
+  }
+
+  void _updateDown(ScrollMetrics metrics, int depth) {
+    if (depth == 0 && metrics.axis == Axis.vertical) {
+      _showDown.value = metrics.extentAfter >= 24;
+    }
   }
 
   Future<void> _sendText(String raw) async {
@@ -674,9 +697,7 @@ class _ChatPageState extends State<ChatPage> {
       for (final choice in choices) choice.instruction,
       text,
       if (RegExp(r'push|пуш|github|гитхаб', caseSensitive: false).hasMatch(text))
-        'Если для запрошенной Git-операции нужны запись или сеть, запроси '
-            'подтверждение конкретной команды через exec_command с '
-            'sandbox_permissions=require_escalated. При отказе остановись.',
+        _gitApprovalHint,
     ].join('\n');
     if (_input.text.trim() == text) _input.clear();
     setState(() {
@@ -779,6 +800,35 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _conversation() {
+    return Stack(fit: StackFit.expand, children: [
+      NotificationListener<ScrollMetricsNotification>(
+        onNotification: (event) {
+          _updateDown(event.metrics, event.depth);
+          return false;
+        },
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (event) {
+            _updateDown(event.metrics, event.depth);
+            return false;
+          },
+          child: _messageList(),
+        ),
+      ),
+      Positioned(right: 16, bottom: 12, child: ValueListenableBuilder<bool>(
+        valueListenable: _showDown,
+        builder: (context, visible, child) => visible
+            ? FloatingActionButton.small(
+                heroTag: null, tooltip: 'К последнему сообщению',
+                backgroundColor: _accent, foregroundColor: _white,
+                shape: const CircleBorder(), onPressed: _goToLatest,
+                child: const Icon(Icons.arrow_downward_rounded),
+              )
+            : const SizedBox.shrink(),
+      )),
+    ]);
+  }
+
+  Widget _messageList() {
     final rows = _Reply.rows(_log);
     return ListView.builder(
       controller: _scroll,
@@ -813,7 +863,8 @@ class _ChatPageState extends State<ChatPage> {
               color: _warm,
               borderRadius: BorderRadius.circular(20),
             ),
-            child: SelectableText(e.text,
+            child: SelectableText(e.text.endsWith('\n$_gitApprovalHint')
+                ? e.text.substring(0, e.text.length - _gitApprovalHint.length - 1) : e.text,
                 style: const TextStyle(color: _ink, fontSize: 16)),
           ),
         );
@@ -824,7 +875,7 @@ class _ChatPageState extends State<ChatPage> {
           title: Text(e.text),
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
-          children: [SelectableText(e.output.isEmpty ? 'Подробностей пока нет' : e.output)],
+          children: [_ChatMarkdown(e.output.isEmpty ? 'Подробностей пока нет' : e.output)],
         );
       case EntryKind.command:
         return Container(
@@ -861,10 +912,7 @@ class _ChatPageState extends State<ChatPage> {
       case EntryKind.assistant:
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 20),
-          child: SelectableText(
-            e.text,
-            style: const TextStyle(color: _ink, fontSize: 16, height: 1.45),
-          ),
+          child: _ChatMarkdown(e.text),
         );
     }
   }
