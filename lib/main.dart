@@ -427,7 +427,7 @@ class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   var _log = ChatLog();
-  final _expandedReplies = <int>{};
+  final _expandedReplies = <(int, bool)>{};
   late String _threadId = widget.threadId;
   late String? _provider = widget.originalProvider;
   late String _title = widget.title;
@@ -731,12 +731,15 @@ class _ChatPageState extends State<ChatPage> {
       itemBuilder: (context, i) {
         final row = rows[i];
         if (row is ChatEntry) return _bubble(row);
+        void toggle((int, bool) key) => setState(() {
+          if (!_expandedReplies.add(key)) _expandedReplies.remove(key);
+        });
         return _ReplyCard(
           key: ValueKey('$_threadId:$i'), reply: row as _Reply, bubble: _bubble,
-          expanded: _expandedReplies.contains(i),
-          toggle: () => setState(() {
-            if (!_expandedReplies.add(i)) _expandedReplies.remove(i);
-          }),
+          workOpen: _expandedReplies.contains((i, false)),
+          answerOpen: _expandedReplies.contains((i, true)),
+          toggleWork: () => toggle((i, false)),
+          toggleAnswer: () => toggle((i, true)),
         );
       },
     );

@@ -46,77 +46,87 @@ class _Reply {
 class _ReplyCard extends StatelessWidget {
   final _Reply reply;
   final Widget Function(ChatEntry) bubble;
-  final bool expanded;
-  final VoidCallback toggle;
+  final bool workOpen;
+  final bool answerOpen;
+  final VoidCallback toggleWork;
+  final VoidCallback toggleAnswer;
 
   const _ReplyCard({super.key, required this.reply, required this.bubble,
-    required this.expanded, required this.toggle});
+    required this.workOpen, required this.answerOpen,
+    required this.toggleWork, required this.toggleAnswer});
 
   @override
   Widget build(BuildContext context) {
     final text = reply.answer?.text.trim() ?? '';
     final long = text.length > 240 || '\n'.allMatches(text).length >= 5;
-    final details = reply.details;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (reply.live || reply.details.isNotEmpty)
+        _panel(context, false, workOpen, toggleWork),
+      if (long)
+        _panel(context, true, answerOpen, toggleAnswer)
+      else if (reply.answer != null)
+        bubble(reply.answer!),
+      for (final alert in reply.alerts) bubble(alert),
+    ]);
+  }
+
+  Widget _panel(BuildContext context, bool long, bool expanded, VoidCallback toggle) {
+    final text = long ? reply.answer!.text.trim() : '';
+    final details = long ? const <ChatEntry>[] : reply.details;
     final commands = details.where((e) => e.kind == EntryKind.command);
     final failed = commands.where((e) => e.footer.isNotEmpty).length;
     final label = reply.live ? 'Модель отвечает…'
         : long ? 'Ответ' : 'Ход работы';
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero : const Duration(milliseconds: 180);
-    final showCard = reply.live || details.isNotEmpty || long;
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (showCard)
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          decoration: BoxDecoration(
-            color: _white, borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: expanded ? _accent : _line),
-          ),
-          child: Material(color: Colors.transparent, child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Semantics(expanded: expanded, child: InkWell(
-                borderRadius: BorderRadius.circular(18), onTap: toggle,
-                child: Padding(padding: const EdgeInsets.all(14), child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Row(children: [
-                      Icon(reply.live ? Icons.auto_awesome_outlined :
-                          long ? Icons.notes_rounded : Icons.account_tree_outlined,
-                          color: _accent, size: 20),
-                      const SizedBox(width: 10),
-                      Expanded(child: Text(label, style: const TextStyle(
-                          fontWeight: FontWeight.w600, color: _ink, fontSize: 15))),
-                      if (details.isNotEmpty) Text('${details.length}',
-                          style: const TextStyle(color: _muted)),
-                      const SizedBox(width: 8),
-                      AnimatedRotation(turns: expanded ? .5 : 0, duration: duration,
-                          child: const Icon(Icons.expand_more, color: _accent)),
-                    ]),
-                    if (failed > 0) Text('Команд с ошибкой: $failed',
-                        style: const TextStyle(color: _danger)),
-                    if (long && !expanded) ...[
-                      const SizedBox(height: 10),
-                      Text(text, maxLines: 3, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: _ink, fontSize: 16, height: 1.45)),
-                      const SizedBox(height: 8),
-                      const Text('Читать полностью', style: TextStyle(color: _accent,
-                          fontWeight: FontWeight.w600)),
-                    ],
-                  ],
-                )),
-              )),
-              if (expanded) ...[
-                const Divider(height: 1),
-                for (final entry in details) bubble(entry),
-                if (long) bubble(reply.answer!),
-                TextButton.icon(onPressed: toggle,
-                    icon: const Icon(Icons.keyboard_arrow_up), label: const Text('Свернуть')),
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      decoration: BoxDecoration(
+        color: _white, borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: expanded ? _accent : _line),
+      ),
+      child: Material(color: Colors.transparent, child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(expanded: expanded, child: InkWell(
+            borderRadius: BorderRadius.circular(18), onTap: toggle,
+            child: Padding(padding: const EdgeInsets.all(14), child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Icon(reply.live ? Icons.auto_awesome_outlined :
+                      long ? Icons.notes_rounded : Icons.account_tree_outlined,
+                      color: _accent, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(label, style: const TextStyle(
+                      fontWeight: FontWeight.w600, color: _ink, fontSize: 15))),
+                  if (details.isNotEmpty) Text('${details.length}',
+                      style: const TextStyle(color: _muted)),
+                  const SizedBox(width: 8),
+                  AnimatedRotation(turns: expanded ? .5 : 0, duration: duration,
+                      child: const Icon(Icons.expand_more, color: _accent)),
+                ]),
+                if (failed > 0) Text('Команд с ошибкой: $failed',
+                    style: const TextStyle(color: _danger)),
+                if (long && !expanded) ...[
+                  const SizedBox(height: 10),
+                  Text(text, maxLines: 3, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: _ink, fontSize: 16, height: 1.45)),
+                  const SizedBox(height: 8),
+                  const Text('Читать полностью', style: TextStyle(color: _accent,
+                      fontWeight: FontWeight.w600)),
+                ],
               ],
-            ],
+            )),
           )),
-        ),
-      if (!long && reply.answer != null) bubble(reply.answer!),
-      for (final alert in reply.alerts) bubble(alert),
-    ]);
+          if (expanded) ...[
+            const Divider(height: 1),
+            for (final entry in details) bubble(entry),
+            if (long) bubble(reply.answer!),
+            TextButton.icon(onPressed: toggle,
+                icon: const Icon(Icons.keyboard_arrow_up), label: const Text('Свернуть')),
+          ],
+        ],
+      )),
+    );
   }
 }

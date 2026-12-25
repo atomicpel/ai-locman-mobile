@@ -137,6 +137,10 @@ void main() {
 
   testWidgets('длинный ответ раскрывается и сворачивается', (tester) async {
     final client = await openChat(tester);
+    client.notify('item/completed', {'threadId': 't1', 'item': {
+      'type': 'commandExecution', 'id': 'cmd', 'command': 'status',
+      'aggregatedOutput': 'Длинный журнал', 'exitCode': 0,
+    }});
     final text = List.filled(6, 'Строка').join('\n');
     client.notify('item/agentMessage/delta',
         {'threadId': 't1', 'itemId': 'answer', 'delta': text});
@@ -145,6 +149,8 @@ void main() {
     await tester.tap(find.text('Читать полностью'));
     await tester.pumpAndSettle();
     expect(find.byType(SelectableText), findsOneWidget);
+    expect(find.textContaining('Длинный журнал'), findsNothing);
+    expect(find.text('Ход работы'), findsOneWidget);
     await tester.tap(find.text('Свернуть'));
     await tester.pumpAndSettle();
     expect(find.text('Читать полностью'), findsOneWidget);
