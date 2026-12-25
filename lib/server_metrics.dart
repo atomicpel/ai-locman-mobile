@@ -77,7 +77,7 @@ class _ServerMetricsState extends State<ServerMetrics> {
       final busy = last == null || elapsed <= 0 ? null
           : (100 * (1 - (current.idle - last.idle) / elapsed)).clamp(0, 100);
       _previous = current;
-      _cpu = busy == null ? null : '${busy.round()}%';
+      _cpu = last == null ? null : busy == null ? '—' : '${busy.round()}%';
     } on FormatException {
       _previous = null;
       _cpu = '—';

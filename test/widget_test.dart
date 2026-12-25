@@ -313,6 +313,8 @@ void main() {
     expect(find.text('0.12 / 0.34 / 0.56'), findsNothing);
     expect(find.text('50 из 200 МиБ (25%)'), findsOneWidget);
     expect(find.text('1500 из 2000 МиБ (75%)'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(client.cpuReads, 3);
     await tester.tap(find.text('Главная'));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 6));
