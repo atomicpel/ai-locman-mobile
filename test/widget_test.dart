@@ -46,6 +46,12 @@ class FakeClient extends CodexClient {
         if (first || loop) 'nextCursor': 'next',
       };
     }
+    if (method == 'fs/readFile') {
+      expect(params['path'], endsWith('/run/fcc-models.json'));
+      return {'dataBase64': base64Encode(utf8.encode(jsonEncode({
+        'vendor/example:free': 'Пример FCC', 'vendor/other': 'Другой',
+      })))};
+    }
     if (method == 'model/list') {
       return {'data': [{'model': 'vendor/example', 'displayName': 'Пример'}]};
     }
@@ -115,11 +121,16 @@ void main() {
     expect(find.text('Первый'), findsNothing);
     await tester.tap(find.text('Модели'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Пример'));
+    await tester.tap(find.text(':free'));
+    await tester.pumpAndSettle();
+    expect(find.text('Другой'), findsNothing);
+    await tester.tap(find.text('Пример FCC'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Выбрать'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Новый чат'));
     await tester.pumpAndSettle();
-    expect(client.lastStart?['model'], 'vendor/example');
+    expect(client.lastStart?['model'], 'vendor/example:free');
     expect(client.calls, isNot(contains('thread/resume')));
   });
 

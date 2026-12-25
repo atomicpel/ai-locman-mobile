@@ -26,6 +26,12 @@ class _HomePageState extends State<HomePage> {
   Future<List<Map<String, dynamic>>>? _catalog;
   final _favorites = <String>{};
   bool _onlyFavorites = false;
+  bool _onlyFree = false;
+  bool _fcc = true;
+
+  Future<List<Map<String, dynamic>>> _loadCatalog() =>
+      _fcc ? widget.client.listFccModels() : widget.client.listModels();
+
   List<Map<String, dynamic>> _threads = <Map<String, dynamic>>[];
   bool _loading = true;
   String? _error;
@@ -56,7 +62,7 @@ class _HomePageState extends State<HomePage> {
   void _onLink() {
     setState(() {});
     if (widget.keeper.generation == _generation) return;
-    _catalog = _tab == 2 ? widget.client.listModels() : null;
+    _catalog = _tab == 2 ? _loadCatalog() : null;
     _generation = widget.keeper.generation;
     unawaited(_refresh());
   }
@@ -131,7 +137,7 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _tab = index;
       if (index == 2 && widget.keeper.online) {
-        _catalog ??= widget.client.listModels();
+        _catalog ??= _loadCatalog();
       }
     });
   }
@@ -218,19 +224,53 @@ class _HomePageState extends State<HomePage> {
         ),
       );
 
-  void _choose(String? model) {
+  Future<void> _choose(String? model) async {
+    if (model != null) {
+      final confirmed = await showDialog<bool>(context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Модель для новых чатов'),
+          scrollable: true,
+          content: Text('$model\n\nСтоимость и доступность не проверены. '
+              'Запросы могут быть платными. История старых чатов не переносится.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(context, true),
+                child: const Text('Выбрать')),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
     setState(() {
       _model = model;
       _tab = 0;
     });
   }
 
+  void _switchCatalog(bool fcc) {
+    if (_fcc == fcc) return;
+    setState(() {
+      _fcc = fcc;
+      _catalog = widget.keeper.online ? _loadCatalog() : null;
+    });
+  }
+
   Widget _models() => Column(children: [
     _search('Найти модель', _modelQuery, (v) => setState(() => _modelQuery = v)),
-    Align(alignment: Alignment.centerLeft, child: FilterChip(
-      selected: _onlyFavorites, label: const Text('Избранные'),
-      onSelected: (v) => setState(() => _onlyFavorites = v),
-    )),
+    SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [
+      ChoiceChip(label: Text(_fcc ? 'FCC · снимок' : 'FCC'), selected: _fcc,
+        onSelected: (_) => _switchCatalog(true)),
+      const SizedBox(width: 6),
+      ChoiceChip(label: const Text('Codex'), selected: !_fcc,
+        onSelected: (_) => _switchCatalog(false)),
+      const SizedBox(width: 6),
+      FilterChip(label: const Text(':free'), selected: _onlyFree,
+        onSelected: (v) => setState(() => _onlyFree = v)),
+      const SizedBox(width: 6),
+      FilterChip(selected: _onlyFavorites, label: const Text('Избранные'),
+        onSelected: (v) => setState(() => _onlyFavorites = v)),
+    ])),
     ListTile(
       title: const Text('По умолчанию на сервере'),
       subtitle: const Text('Выбор только для новых чатов до отключения'),
@@ -243,9 +283,13 @@ class _HomePageState extends State<HomePage> {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
         }
-        if (snapshot.hasError) return const Text('Каталог недоступен. Обновите список.');
+        if (snapshot.hasError) {
+          return Text(_fcc ? 'Снимок FCC недоступен. Выберите каталог Codex или обновите снимок на сервере.'
+              : 'Каталог недоступен. Обновите список.');
+        }
         final query = _modelQuery.trim().toLowerCase();
         final models = snapshot.requireData.where((m) =>
+            (!_onlyFree || (m['model'] as String).endsWith(':free')) &&
             (!_onlyFavorites || _favorites.contains(m['model'])) &&
             '${m['displayName'] ?? ''} ${m['model']}'.toLowerCase().contains(query)).toList();
         if (models.isEmpty) return const Text('Нет подходящих моделей');
@@ -327,7 +371,7 @@ class _HomePageState extends State<HomePage> {
           IconButton(tooltip: 'Обновить', icon: const Icon(Icons.refresh),
             onPressed: !online ? null : () {
               if (_tab == 2) {
-                setState(() => _catalog = widget.client.listModels());
+                setState(() => _catalog = _loadCatalog());
               } else {
                 unawaited(_refresh());
               }

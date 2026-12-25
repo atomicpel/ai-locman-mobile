@@ -616,7 +616,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '1.2.1',
+            'version': '2.0.0-dev.1',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -820,6 +820,25 @@ class CodexClient {
         'modelProviders': <String>[], // Пустой список явно включает всех провайдеров.
         'sortKey': 'updated_at',
       }, 'id');
+
+  Future<List<Map<String, dynamic>>> listFccModels() async {
+    final result = await request('fs/readFile', const {
+      'path': '/root/ai-locman-mobile/run/fcc-models.json',
+    }, timeout: const Duration(seconds: 10));
+    final raw = result['dataBase64'];
+    if (raw is! String || raw.length > 6000000) {
+      throw const CodexRpcException('Не удалось прочитать каталог FCC');
+    }
+    final data = jsonDecode(utf8.decode(base64Decode(raw)));
+    if (data is! Map<String, dynamic> || data.isEmpty) {
+      throw const CodexRpcException('Нет данных FCC');
+    }
+    return [
+      for (final entry in data.entries)
+        if (entry.key.isNotEmpty && entry.value is String)
+          {'model': entry.key, 'displayName': entry.value},
+    ];
+  }
 
   Future<List<Map<String, dynamic>>> listModels() =>
       _listPages('model/list', {'includeHidden': false}, 'model');
