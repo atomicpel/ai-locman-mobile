@@ -952,7 +952,7 @@ class _ChatPageState extends State<ChatPage> {
               child:
                   Text(_log.notice!, style: const TextStyle(color: _muted)),
             ),
-          if (_forking || (_ready && _log.turnActive) || (!_ready && _error == null))
+          if ((_ready && _log.turnActive) || (!_ready && _error == null))
             const LinearProgressIndicator(
                 color: _accent, backgroundColor: _line),
           Expanded(
