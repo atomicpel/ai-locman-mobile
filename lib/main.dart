@@ -1206,7 +1206,12 @@ class _ChatPageState extends State<ChatPage> {
           title: Text(e.text),
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
-          children: [SelectableText(e.output.trim().isEmpty ? 'Подробностей пока нет' : e.output)],
+          children: [
+            SelectableText(
+              e.output.trim().isEmpty ? 'Подробностей пока нет' : e.output,
+              key: const PageStorageKey<String>('agent-output'),
+            ),
+          ],
         );
       case EntryKind.command:
         return Container(
