@@ -14,6 +14,7 @@ final _pending = RegExp(
   r'(?:осталось|не завершено|не удалось|следующий шаг|нужно ещё|todo:)[^\n]*',
   caseSensitive: false,
 );
+final _agentKeywords = ['завершено', 'ошибка', 'прервано'];
 
 String _clean(String text) => text
     .replaceAll(_blocks, ' ')
@@ -67,6 +68,9 @@ String buildHandoff(List<ChatEntry> entries) {
   finishReply();
   if (goal == null && results.isEmpty && status.isEmpty) return '';
 
+  final agentNote = _agentKeywords.fold('', (prev, key) =>
+      prev + (status.toLowerCase().contains(key) ? ' · Агент: $key' : ''));
+
   return [
     'Исходная цель: ${goal ?? 'не указана'}',
     'Последние запросы:',
@@ -76,5 +80,6 @@ String buildHandoff(List<ChatEntry> entries) {
     if (results.isEmpty) '— Пока нет.',
     for (final result in results) '— $result',
     'Незавершённое: ${status.isEmpty ? 'не указано' : status}',
+    'Информация об агенте:${_agentStatusNote(status)}',
   ].join('\n');
 }
