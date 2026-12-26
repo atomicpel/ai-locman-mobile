@@ -193,7 +193,7 @@ class _HomePageState extends State<HomePage> {
         ModalRoute.of(context)?.isCurrent != true) return;
     FocusScope.of(context).unfocus();
     if (!resume && prompt != null && _image != null) {
-      _drafts._current[threadId] = (text: prompt, choices: const <Capability>[], image: _image);
+      _drafts._current[threadId] = (text: prompt, choices: const <Capability>[], image: _image, model: null);
     }
     final route = MaterialPageRoute<void>(
         builder: (_) => ChatPage(
@@ -250,6 +250,25 @@ class _HomePageState extends State<HomePage> {
         _catalog ??= _loadCatalog();
       }
     });
+  }
+
+  Future<void> _projects() async {
+    if (_chatOpen || _creating || ModalRoute.of(context)?.isCurrent != true) return;
+    FocusScope.of(context).unfocus();
+    final generation = _generation;
+    ModalRoute<dynamic>? sheet;
+    final thread = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context, isScrollControlled: true, useSafeArea: true,
+      builder: (context) {
+        sheet = ModalRoute.of(context);
+        return ProjectList(threads: _threads, onOpen: (item) {
+          if (sheet?.isCurrent == true) Navigator.pop(context, item);
+        });
+      },
+    );
+    await sheet?.completed;
+    if (!mounted || generation != _generation || thread == null || thread['id'] is! String) return;
+    await _openChat(thread['id'] as String, threadTitle(thread), provider: thread['modelProvider'] as String?);
   }
 
   Widget _history({bool recent = false}) {
@@ -521,7 +540,11 @@ class _HomePageState extends State<HomePage> {
     switch (_tab) {
       case 1:
         return Column(children: [
-          _search('Название, превью, проект', _query, (v) => setState(() => _query = v)),
+          Row(children: [
+            Expanded(child: _search('Название, превью, проект', _query, (v) => setState(() => _query = v))),
+            IconButton(tooltip: 'Проекты', icon: const Icon(Icons.folder_open_outlined),
+                onPressed: widget.keeper.online && !_loading ? _projects : null),
+          ]),
           const SizedBox(height: 12),
           Expanded(child: _history()),
         ]);
@@ -545,7 +568,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.12')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.13')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);
@@ -577,7 +600,7 @@ class _HomePageState extends State<HomePage> {
           IconButton(tooltip: 'Обновить', icon: const Icon(Icons.refresh),
             onPressed: !online ? null : () {
               if (_tab == 2) {
-                setState(() => _catalog = _loadCatalog());
+                setState(() { _catalog = _loadCatalog(); });
               } else {
                 if (_tab == 3) _metricsRefresh++;
                 unawaited(_refresh());

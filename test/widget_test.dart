@@ -44,9 +44,13 @@ class FakeClient extends CodexClient {
         {'enabled': false, 'name': 'disabled', 'path': '/disabled/SKILL.md'},
       ]}]};
     }
+    if (method == 'fs/getMetadata') {
+      return {'isDirectory': true, 'isSymlink': params['path'] == '/root/link'};
+    }
     if (method == 'fs/readDirectory') {
       if (failAgents) throw const CodexRpcException('Нет каталога');
       return {'entries': [
+        if (params['path'] == '/root') {'fileName': 'link', 'isDirectory': true},
         {'fileName': 'architect.md', 'isFile': true},
         {'fileName': 'reviewer.toml', 'isFile': true},
         {'fileName': '../bad.md', 'isFile': true},
@@ -207,6 +211,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ChatPage, skipOffstage: false), findsOneWidget);
     expect(client.calls.where((method) => method == 'thread/read'), hasLength(1));
+  });
+
+  testWidgets('из проекта открывается только выбранный чат', (tester) async {
+    final client = FakeClient()..customProvider = true;
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    await tester.pumpWidget(MaterialApp(home: HomePage(client: client,
+        keeper: keeper, cwd: '/root', serverUrl: 'ws://x', onDisconnect: () {})));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Чаты'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Проекты'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Без папки'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('Первый')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChatPage>(find.byType(ChatPage)).threadId, 'one');
+    expect(client.calls.where((call) => call == 'thread/read'), hasLength(1));
+  });
+
+  testWidgets('модель применяется только при отправке и сохраняется при отказе', (tester) async {
+    final client = await openChat(tester)..failTurns = true;
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Модель чата'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Пример'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Выбрать'));
+    await tester.pumpAndSettle();
+    expect(client.calls, isNot(contains('turn/start')));
+    await tester.enterText(find.byType(TextField), 'Проверка');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pumpAndSettle();
+    expect(find.text('vendor/example'), findsOneWidget);
+    client.failTurns = false;
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    expect(client.lastTurn?['model'], 'vendor/example');
+    expect(client.lastTurn?.containsKey('modelProvider'), isFalse);
   });
 
   testWidgets('повторное открытие выбора агентов не наслаивает окна', (tester) async {
@@ -812,6 +859,27 @@ void main() {
     await showThread('one');
     expect(tester.widget<TextField>(field).controller!.text, 'Для первого');
     expect(client.calls, isNot(contains('turn/start')));
+  });
+
+  testWidgets('файлы проекта: фильтр, запрет перехода по ссылке и возврат', (tester) async {
+    final client = await openChat(tester);
+    await tester.tap(find.byTooltip('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Файлы проекта'));
+    await tester.pumpAndSettle();
+    expect(find.text('../bad.md'), findsNothing);
+    expect(find.text('architect.md'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'LINK');
+    await tester.pump();
+    expect(find.text('architect.md'), findsNothing);
+    await tester.tap(find.text('link'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Переход по ссылке'), findsOneWidget);
+    expect(client.calls.where((call) => call == 'fs/readDirectory'), hasLength(1));
+    await tester.tap(find.byTooltip('Вверх'));
+    await tester.pumpAndSettle();
+    expect(find.text('architect.md'), findsOneWidget);
+    expect(client.calls, isNot(contains('fs/readFile')));
   });
 
   testWidgets('«Новый чат» в меню создаёт новый поток', (tester) async {

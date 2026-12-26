@@ -16,7 +16,10 @@ import 'chat_search.dart';
 import 'codex_client.dart';
 import 'connection_keeper.dart';
 import 'image_preview.dart';
+import 'project_files.dart';
+import 'project_list.dart';
 import 'server_metrics.dart';
+import 'turn_model_picker.dart';
 
 part 'approval_sheet.dart';
 part 'chat_spoiler.dart';
@@ -406,7 +409,7 @@ String threadTitle(Map<String, dynamic> t) {
 }
 
 typedef _Attachment = ({Uint8List bytes, String mime});
-typedef _Draft = ({String text, List<Capability> choices, _Attachment? image});
+typedef _Draft = ({String text, List<Capability> choices, _Attachment? image, String? model});
 
 Future<XFile?> _gallery() => ImagePicker().pickImage(
     source: ImageSource.gallery, maxWidth: 2048, maxHeight: 4096,
@@ -486,7 +489,9 @@ class _ChatPageState extends State<ChatPage> {
   _Attachment? _image;
   bool _picking = false;
   bool get _canSend => _hasText || _image != null;
-  bool get _draftEmpty => _input.text.isEmpty && _choices.isEmpty && _image == null;
+  String? _pendingModel;
+  String? _lastModel;
+  bool get _draftEmpty => _input.text.isEmpty && _choices.isEmpty && _image == null && _pendingModel == null;
   late String _skillCwd = widget.cwd;
   final _scroll = ScrollController();
   final _showDown = ValueNotifier(false);
@@ -508,7 +513,7 @@ class _ChatPageState extends State<ChatPage> {
   String? _error;
   StreamSubscription<Map<String, dynamic>>? _notifSub;
 
-  _Draft get _draft => (text: _input.text, choices: _choices.toList(), image: _image);
+  _Draft get _draft => (text: _input.text, choices: _choices.toList(), image: _image, model: _pendingModel);
 
   void _saveDraft() {
     if (_draftEmpty) {
@@ -519,6 +524,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _restoreDraft(_Draft? draft) {
+    _pendingModel = draft?.model;
     _image = draft?.image;
     _choices.clear();
     if (draft != null) _choices.addAll(draft.choices);
@@ -529,6 +535,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _switchThread(String next) {
     _saveDraft();
+    _lastModel = null;
     _threadId = next;
     _restoreDraft(_drafts._current.remove(next));
   }
@@ -614,6 +621,7 @@ class _ChatPageState extends State<ChatPage> {
       if (!current()) return;
       final recorded = thread['modelProvider'];
       setState(() {
+        if (thread['model'] is String) _lastModel = thread['model'] as String;
         _log.load(thread);
         _skillCwd = thread['cwd'] is String ? thread['cwd'] as String : widget.cwd;
         _historyLoaded = true;
@@ -820,6 +828,7 @@ class _ChatPageState extends State<ChatPage> {
     final clientId =
         'm-${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 32)}';
     final choices = _choices.toList();
+    final model = _pendingModel;
     final message = [
       for (final choice in choices) choice.instruction,
       text,
@@ -829,6 +838,7 @@ class _ChatPageState extends State<ChatPage> {
     if (_input.text.trim() == text) _input.clear();
     setState(() {
       _choices.clear();
+      _pendingModel = null;
       if (image != null) _image = null;
       log.addLocalUser(userMessageLabel(message, image != null), clientId);
       _persisted = true;
@@ -836,12 +846,17 @@ class _ChatPageState extends State<ChatPage> {
     _scrollDown();
     try {
       final turnId = await widget.client.startTurn(thread, message, clientId,
-          choices: choices, imageUrl: image == null ? null
+          choices: choices, model: model, imageUrl: image == null ? null
               : 'data:${image.mime};base64,${base64Encode(image.bytes)}');
-      if (mounted) setState(() => log.turnAccepted(turnId));
+      if (mounted && identical(log, _log)) {
+        setState(() {
+          log.turnAccepted(turnId);
+          if (model != null) _lastModel = model;
+        });
+      }
     } catch (e) {
       if (!log.failLocalUser(clientId)) return;
-      final failed = (text: text, choices: choices, image: image);
+      final failed = (text: text, choices: choices, image: image, model: model);
       if (!mounted || !identical(log, _log) || thread != _threadId) {
         drafts._keep(thread, failed);
         return;
@@ -930,6 +945,20 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Future<void> _pickModel() async {
+    final thread = _threadId;
+    final generation = _generation;
+    final choice = await _chatSheet<String>((_) => TurnModelPicker(
+      client: widget.client, provider: _provider, selected: _pendingModel,
+    ));
+    if (!mounted || choice == null || thread != _threadId || generation != _generation) return;
+    setState(() => _pendingModel = choice.isEmpty ? null : choice);
+  }
+
+  Future<void> _showFiles() async {
+    await _chatSheet<void>((_) => ProjectFiles(client: widget.client, root: _skillCwd));
+  }
+
   Future<void> _plusMenu() async {
     final thread = _threadId;
     final action = await _chatSheet<VoidCallback>(
@@ -946,6 +975,13 @@ class _ChatPageState extends State<ChatPage> {
               leading: const Icon(Icons.groups_outlined, color: _ink),
               title: const Text('Агенты и навыки'),
               onTap: () => Navigator.of(ctx).pop<VoidCallback>(_pickCapabilities),
+            ),
+            ListTile(
+              leading: const Icon(Icons.memory, color: _ink),
+              title: const Text('Модель чата'),
+              subtitle: Text(_pendingModel ?? _lastModel ?? _provider ?? 'По выбору сервера',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () => Navigator.of(ctx).pop<VoidCallback>(_pickModel),
             ),
             ListTile(
               leading: const Icon(Icons.cloud_upload_outlined, color: _ink),
@@ -970,8 +1006,9 @@ class _ChatPageState extends State<ChatPage> {
             ),
             ListTile(
               leading: const Icon(Icons.folder_open_outlined, color: _ink),
-              title: Text('Рабочая папка: $_skillCwd'),
-              onTap: () => Navigator.of(ctx).pop(),
+              title: const Text('Файлы проекта'),
+              subtitle: Text(_skillCwd, maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () => Navigator.of(ctx).pop<VoidCallback>(_showFiles),
             ),
             ListTile(
               leading: const Icon(Icons.add_circle_outline, color: _ink),
@@ -1341,7 +1378,7 @@ class _ChatPageState extends State<ChatPage> {
               label: Text('Другие черновики · ${_drafts._pending[_threadId]!.length}'),
               onPressed: _recoverDraft,
             ),
-          if (_ready && !_forking && (_choices.isNotEmpty || _image != null))
+          if (_ready && !_forking && (_choices.isNotEmpty || _image != null || _pendingModel != null))
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(children: [
@@ -1350,6 +1387,9 @@ class _ChatPageState extends State<ChatPage> {
                   IconButton(tooltip: 'Удалить изображение', icon: const Icon(Icons.close),
                       onPressed: () => setState(() => _image = null)),
                 ],
+                if (_pendingModel case final model?)
+                  InputChip(avatar: const Icon(Icons.memory), label: Text(model),
+                      onPressed: _pickModel, onDeleted: () => setState(() => _pendingModel = null)),
                 for (final choice in _choices)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),

@@ -620,7 +620,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.12',
+            'version': '2.0.0-dev.13',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -953,10 +953,11 @@ class CodexClient {
   /// сообщение, когда сервер пришлёт его обратно.
   Future<String?> startTurn(
       String threadId, String text, String clientMessageId,
-      {List<Capability> choices = const [], String? imageUrl}) async {
+      {List<Capability> choices = const [], String? imageUrl, String? model}) async {
     final res = await request('turn/start', <String, dynamic>{
       'threadId': threadId,
       'clientUserMessageId': clientMessageId,
+      if (model != null) 'model': model,
       'approvalPolicy': 'on-request',
       'approvalsReviewer': 'user',
       'input': <Map<String, dynamic>>[
