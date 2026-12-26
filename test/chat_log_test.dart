@@ -11,6 +11,55 @@ Map<String, dynamic> userItem(String id, String? clientId, String text) => {
     };
 
 void main() {
+  test('один ответ учитывается один раз, сжатие только после подтверждения', () {
+    final log = ChatLog();
+    for (var index = 1; index <= 95; index++) {
+      log.apply('item/agentMessage/delta', {'itemId': '$index', 'delta': 'Да'});
+      log.apply('item/completed', {'item': {
+        'type': 'agentMessage', 'id': '$index', 'text': 'Да',
+      }});
+      expect(log.replyCount, index);
+      expect(log.nearLimit, index >= 80);
+      expect(log.urgent, index >= 95);
+    }
+    final compact = {'turnId': 't', 'item': {'type': 'contextCompaction', 'id': 'c'}};
+    log.apply('item/started', compact);
+    expect(log.replyCount, 95);
+    log.apply('item/completed', compact);
+    expect(log.replyCount, 0);
+    log.apply('item/agentMessage/delta', {'itemId': 'new', 'delta': 'Да'});
+    log.apply('thread/compacted', {'turnId': 't'});
+    expect(log.replyCount, 1);
+  });
+
+  test('вложенная ошибка лимита и восстановление после сжатия из истории', () {
+    final log = ChatLog();
+    final failed = {'id': 'bad', 'status': 'failed', 'error': {
+      'message': 'HTTP 400: {"code":"session_turn_limit_exceeded"}',
+    }};
+    log.load({'turns': [failed]});
+    expect(log.limitReached, isTrue);
+    expect(log.entries.single.text, limitMessage);
+    log.load({'turns': [failed, {'id': 'ok', 'status': 'completed', 'items': [
+      {'type': 'contextCompaction', 'id': 'c'},
+      {'type': 'agentMessage', 'id': 'new', 'text': 'Новый ответ'},
+    ]}]});
+    expect(log.nearLimit, isFalse);
+    expect(log.replyCount, 1);
+  });
+
+  test('лимит дочернего агента не блокирует основной чат', () {
+    final log = ChatLog();
+    log.apply('item/completed', {'item': {
+      'type': 'collabAgentToolCall', 'id': 'close', 'tool': 'closeAgent',
+      'status': 'failed', 'agentsStates': {'child': {
+        'status': 'errored', 'message': 'session_turn_limit_exceeded',
+      }},
+    }});
+    expect(log.limitReached, isFalse);
+    expect(log.entries.single.output, contains('Агент достиг лимита'));
+  });
+
   test('снимок без подписи не теряется в истории и не выводит данные', () {
     final log = ChatLog();
     log.apply('item/started', {'item': {

@@ -137,7 +137,7 @@ class FakeClient extends CodexClient {
       handleMessage(jsonEncode({'method': method, 'params': params}));
 }
 
-Future<FakeClient> openChat(WidgetTester tester, {XFile? image}) async {
+Future<FakeClient> openChat(WidgetTester tester, {XFile? image, bool resume = false}) async {
   final client = FakeClient();
   final keeper = ConnectionKeeper(client);
   await keeper.connect('ws://x', 't');
@@ -149,7 +149,7 @@ Future<FakeClient> openChat(WidgetTester tester, {XFile? image}) async {
       threadId: 't1',
       title: 'Чат',
       pickImage: () async => image,
-      resume: false,
+      resume: resume,
     ),
   ));
   return client;
@@ -166,6 +166,37 @@ Future<void> attach(WidgetTester tester) async {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
+
+  testWidgets('лимит: выжимка в новый чат без отправки', (tester) async {
+    final client = await openChat(tester, resume: true);
+    await tester.pumpAndSettle();
+    client.notify('error', {'threadId': 't1', 'turnId': 'bad',
+      'error': {'message': 'HTTP 400: session_turn_limit_exceeded'}});
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Лимит достигнут'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Новый чат с выжимкой'));
+    await tester.pumpAndSettle();
+    expect(client.calls, contains('thread/start'));
+    expect(client.lastTurn, isNull);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        contains('История доступна'));
+  });
+
+  testWidgets('сжатие через RPC без отправки текстовой команды', (tester) async {
+    final client = await openChat(tester, resume: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('≈1/100'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сжать чат'));
+    await tester.pumpAndSettle();
+    expect(client.calls, contains('thread/compact/start'));
+    expect(client.lastTurn, isNull);
+    expect(find.text('Сжимаем чат…'), findsOneWidget);
+    client.notify('thread/compacted', {'threadId': 't1', 'turnId': 'c'});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('≈0/100'), findsOneWidget);
+  });
 
   testWidgets('скриншот отправляется без подписи только по кнопке', (tester) async {
     final client = await openChat(tester, image: XFile.fromData(base64Decode(pixel)));

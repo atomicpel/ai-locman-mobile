@@ -51,8 +51,17 @@ class ChatEntry {
   }
 }
 
-/// Понятный текст ошибки хода.
+const replyLimit = 100;
+const limitMessage = 'Провайдер сообщил о лимите ответов. Сожмите чат или перенесите выжимку в новый.';
+
+bool isReplyLimit(Object? error) {
+  final raw = error.toString().toLowerCase();
+  return raw.contains('session_turn_limit_exceeded') ||
+      raw.contains('this conversation has reached 100 model turns');
+}
+
 String describeTurnError(dynamic error) {
+  if (isReplyLimit(error)) return limitMessage;
   final message = error is Map ? error['message']?.toString() ?? '' : '';
   final lower = message.toLowerCase();
   if (lower.contains('client_not_allowed')) {
@@ -74,6 +83,21 @@ String describeTurnError(dynamic error) {
 }
 
 class ChatLog {
+  final _replies = <String>{};
+  final _compactions = <String>{};
+  bool limitReached = false;
+  bool compacting = false;
+  int get replyCount => _replies.length;
+  bool get nearLimit => limitReached || replyCount >= 80;
+  bool get urgent => limitReached || replyCount >= 95;
+
+  void _compacted(String key) {
+    if (!_compactions.add(key)) return;
+    _replies.clear();
+    limitReached = false;
+    compacting = false;
+  }
+
   final List<ChatEntry> entries = <ChatEntry>[];
   final Map<String, ChatEntry> _byItem = <String, ChatEntry>{};
   bool turnActive = false;
@@ -99,6 +123,10 @@ class ChatLog {
   }
 
   void reportSendFailure(String clientId, String reason) {
+    if (isReplyLimit(reason)) {
+      limitReached = true;
+      reason = limitMessage;
+    }
     _put(ChatEntry(EntryKind.error, 'send:$clientId', 'Не отправлено: $reason'));
   }
 
@@ -108,6 +136,10 @@ class ChatLog {
 
   /// Полная перезагрузка из ответа thread/read.
   void load(Map<String, dynamic> thread) {
+    _replies.clear();
+    _compactions.clear();
+    limitReached = false;
+    compacting = false;
     final old = Map<String, ChatEntry>.of(_byItem);
     final unsent = entries.where((e) => e.clientId != null).toList();
     final confirmed = <String>{};
@@ -124,6 +156,10 @@ class ChatLog {
       for (final raw in items is List ? items : const <dynamic>[]) {
         if (raw is! Map) continue;
         if (raw['clientId'] is String) confirmed.add(raw['clientId'] as String);
+        if (raw['type'] == 'contextCompaction') {
+          _compacted('item:${raw['id']}');
+          _compactions.add('turn:${turn['id']}');
+        }
         _addItem(Map<String, dynamic>.from(raw));
       }
       _finishTurn(turn);
@@ -147,8 +183,12 @@ class ChatLog {
     final itemId = params['itemId']?.toString() ?? '';
     final delta = params['delta'];
     switch (method) {
+      case 'thread/compacted':
+        _compacted('turn:${params['turnId']}');
+        return true;
       case 'item/agentMessage/delta':
         if (delta is! String) return false;
+        if (itemId.isNotEmpty && delta.isNotEmpty) _replies.add(itemId);
         notice = null;
         _entryFor(EntryKind.assistant, itemId).text += delta;
         return true;
@@ -164,6 +204,10 @@ class ChatLog {
       case 'item/completed':
         final item = params['item'];
         if (item is! Map) return false;
+        if (method == 'item/completed' && item['type'] == 'contextCompaction') {
+          _compacted('item:${item['id']}');
+          _compactions.add('turn:${params['turnId']}');
+        }
         _addItem(Map<String, dynamic>.from(item));
         return true;
       case 'turn/started':
@@ -177,15 +221,17 @@ class ChatLog {
           _finishTurn(turn);
           if (turnId != null && turn['id'] != turnId) return true;
         }
+        compacting = false;
         turnActive = false;
         turnId = null;
         notice = null;
         return true;
       case 'error':
-        if (params['willRetry'] == true) {
+        if (params['willRetry'] == true && !isReplyLimit(params['error'])) {
           notice = 'Codex восстанавливает связь с моделью…';
         } else {
           if (turnId == null || turnId == params['turnId']) {
+            compacting = false;
             turnActive = false;
             turnId = null;
             notice = null;
@@ -207,6 +253,7 @@ class ChatLog {
   }
 
   void _addError(dynamic turn, dynamic error) {
+    if (isReplyLimit(error)) limitReached = true;
     _put(ChatEntry(EntryKind.error, 'error:$turn', describeTurnError(error)));
   }
 
@@ -239,6 +286,7 @@ class ChatLog {
       case 'agentMessage':
         final text = item['text'];
         if (text is String && text.isNotEmpty) {
+          if (id.isNotEmpty) _replies.add(id);
           _put(ChatEntry(EntryKind.assistant, id, text));
         }
       case 'plan':
@@ -307,7 +355,10 @@ class ChatLog {
               ? '$receiver · ${_agentStatus(state['status'])}'
               : '$receiver');
           if (state is Map && state['message'] is String) {
-            details.add(state['message'] as String);
+            final message = state['message'] as String;
+            details.add(isReplyLimit(message)
+                ? 'Агент достиг лимита ответов в своём сеансе.'
+                : message);
           }
         }
         _put(ChatEntry(EntryKind.agent, id, '$action · ${_agentStatus(status)}',

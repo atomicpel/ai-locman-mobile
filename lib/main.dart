@@ -11,6 +11,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'chat_handoff.dart';
 import 'chat_log.dart';
 import 'chat_search.dart';
 import 'codex_client.dart';
@@ -507,6 +508,12 @@ class _ChatPageState extends State<ChatPage> {
   late int _generation = widget.keeper.generation;
   bool _ready = false;
   bool _forking = false;
+  String _handoff = '';
+  Timer? _compactTimeout;
+
+  void _refreshHandoff() {
+    _handoff = _log.nearLimit ? buildHandoff(_log.entries) : '';
+  }
   bool _historyLoaded = false;
   int _openId = 0;
   bool _hasText = false;
@@ -534,6 +541,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _switchThread(String next) {
+    _compactTimeout?.cancel();
+    _handoff = '';
     _saveDraft();
     _lastModel = null;
     _threadId = next;
@@ -580,6 +589,7 @@ class _ChatPageState extends State<ChatPage> {
     widget.keeper.removeListener(_onLink);
     unawaited(_notifSub?.cancel());
     _saveDraft();
+    _compactTimeout?.cancel();
     _input.dispose();
     _scroll.dispose();
     _showDown.dispose();
@@ -623,6 +633,7 @@ class _ChatPageState extends State<ChatPage> {
       setState(() {
         if (thread['model'] is String) _lastModel = thread['model'] as String;
         _log.load(thread);
+        _refreshHandoff();
         _skillCwd = thread['cwd'] is String ? thread['cwd'] as String : widget.cwd;
         _historyLoaded = true;
         if (recorded is String && recorded.isNotEmpty) _provider ??= recorded;
@@ -647,7 +658,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _fork() async {
-    if (_forking || !widget.keeper.online) return;
+    if (_forking || _log.compacting || !widget.keeper.online) return;
     final source = _threadId;
     final generation = _generation;
     bool current() => mounted && generation == _generation && source == _threadId;
@@ -705,6 +716,7 @@ class _ChatPageState extends State<ChatPage> {
         if (!mounted || _threadId != id || generation != _generation) return;
         setState(() {
           _log.load(thread);
+          _refreshHandoff();
           _historyLoaded = true;
           _ready = true;
         });
@@ -721,8 +733,8 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _newChat() async {
-    if (_forking || _log.turnActive || !widget.keeper.online) return;
+  Future<void> _newChat({String? handoff}) async {
+    if (_forking || _log.turnActive || _log.compacting || !widget.keeper.online) return;
     if (!_persisted && (_canSend || _choices.isNotEmpty)) {
       _snack('Сначала отправьте или очистите черновик и выбранные навыки');
       return;
@@ -740,6 +752,10 @@ class _ChatPageState extends State<ChatPage> {
         _expandedReplies.clear();
         _log = ChatLog();
         _switchThread(id);
+        if (handoff != null) {
+          _input.value = TextEditingValue(text: handoff,
+              selection: TextSelection.collapsed(offset: handoff.length));
+        }
         _skillCwd = widget.cwd;
         _title = 'Новый чат';
         _persisted = false;
@@ -763,8 +779,15 @@ class _ChatPageState extends State<ChatPage> {
     final params = msg['params'];
     if (!mounted || params is! Map) return;
     if (params['threadId']?.toString() != _threadId) return;
+    final wasNear = _log.nearLimit;
     if (_log.apply(
         msg['method'].toString(), Map<String, dynamic>.from(params))) {
+      if (!_log.compacting) _compactTimeout?.cancel();
+      if (wasNear != _log.nearLimit || msg['method'] == 'turn/completed' ||
+          msg['method'] == 'error' || (wasNear && msg['method'] == 'item/completed' &&
+          params['item'] is Map && params['item']['type'] == 'agentMessage')) {
+        _refreshHandoff();
+      }
       setState(() {});
       if (!_scroll.hasClients || _scroll.position.extentAfter < 24) {
         _scrollDown();
@@ -816,6 +839,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _sendText(String raw, {_Attachment? image}) async {
+    if (_log.compacting) return;
     final text = raw.trim();
     if ((text.isEmpty && image == null) || _log.turnActive) return;
     if (!_ready || _forking || !widget.keeper.online) {
@@ -862,7 +886,8 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       setState(() {
-        log.reportSendFailure(clientId, image == null ? '$e' : 'не удалось отправить изображение');
+        log.reportSendFailure(clientId, image == null || isReplyLimit(e) ? '$e' : 'не удалось отправить изображение');
+        _refreshHandoff();
         if (_draftEmpty) {
           _restoreDraft(failed);
         } else {
@@ -918,6 +943,86 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!mounted || thread != _threadId || selected == null) return;
     setState(() => _choices..clear()..addAll(selected));
+  }
+
+  Future<void> _compact() async {
+    final log = _log;
+    if (!_ready || _forking || log.turnActive || log.compacting || !widget.keeper.online) return;
+    setState(() => log.compacting = true);
+    _compactTimeout?.cancel();
+    _compactTimeout = Timer(const Duration(minutes: 2), () {
+      if (!mounted || log != _log || !log.compacting) return;
+      setState(() => log.compacting = false);
+      _snack('Сжатие не подтверждено. Проверьте историю чата.');
+    });
+    try {
+      await widget.client.request('thread/compact/start', {'threadId': _threadId});
+    } catch (error) {
+      if (!mounted || log != _log || !log.compacting) return;
+      setState(() {
+        log.compacting = false;
+        if (isReplyLimit(error)) log.limitReached = true;
+        _refreshHandoff();
+      });
+      _snack('Не удалось сжать чат. Перенесите выжимку в новый.');
+    }
+  }
+
+  Future<void> _showLimit() async {
+    final log = _log;
+    final summary = log.turnActive || _handoff.isEmpty ? buildHandoff(log.entries) : _handoff;
+    final idle = !_forking && !log.turnActive && !log.compacting && widget.keeper.online;
+    final action = await _chatSheet<String>((sheet) => SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(log.limitReached ? 'Лимит ответов достигнут' : 'Ответов модели: ≈${log.replyCount} из $replyLimit',
+            style: Theme.of(sheet).textTheme.titleLarge),
+        const Text('Оценка по видимым ответам после сжатия. Провайдер может считать иначе. '
+            'Сжатие оставит вас в этом чате. В новом чате выжимка откроется как черновик.'),
+        if (log.turnActive) const Text('Для продолжения дождитесь окончания ответа или остановите его.'),
+        Wrap(spacing: 8, children: [
+          FilledButton(onPressed: idle && _ready && _persisted
+              ? () => Navigator.pop(sheet, 'compact') : null, child: const Text('Сжать чат')),
+          OutlinedButton(onPressed: idle && summary.isNotEmpty
+              ? () => Navigator.pop(sheet, 'transfer') : null, child: const Text('Новый чат с выжимкой')),
+        ]),
+        const Divider(),
+        const Text('Выжимка · проверьте текст перед отправкой'),
+        TextButton.icon(onPressed: summary.isEmpty ? null : () => Navigator.pop(sheet, 'copy'),
+            icon: const Icon(Icons.copy), label: const Text('Копировать выжимку')),
+        SelectableText(summary.isEmpty ? 'Пока нет сообщений' : summary),
+      ]),
+    ), handle: true);
+    if (!mounted || log != _log) return;
+    if (action == 'compact') await _compact();
+    if (action == 'transfer') await _newChat(handoff: summary);
+    if (action == 'copy') {
+      try {
+        await Clipboard.setData(ClipboardData(text: summary));
+        _snack('Выжимка скопирована');
+      } on Exception {
+        _snack('Не удалось скопировать выжимку');
+      }
+    }
+  }
+
+  Widget _limitIndicator() {
+    final color = _log.urgent ? _danger : _log.nearLimit ? const Color(0xff875000) : _accent;
+    final label = _log.compacting ? 'Сжимаем чат…' : _log.limitReached
+        ? 'Лимит достигнут · сжать или перенести'
+        : '≈${_log.replyCount}/$replyLimit · ${_log.urgent ? 'Сжать или перенести' : _log.nearLimit ? 'Выжимка готова' : 'Ответы модели'}';
+    return Material(
+      color: color.withAlpha(15),
+      child: InkWell(onTap: _showLimit, child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+        child: Row(children: [
+          Icon(_log.nearLimit ? Icons.warning_amber : Icons.data_usage, size: 18, color: color),
+          const SizedBox(width: 8),
+          Expanded(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600))),
+          Icon(Icons.chevron_right, color: color),
+        ]),
+      )),
+    );
   }
 
   Future<void> _summary() async {
@@ -1101,7 +1206,7 @@ class _ChatPageState extends State<ChatPage> {
           title: Text(e.text),
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
-          children: [_ChatMarkdown(e.output.isEmpty ? 'Подробностей пока нет' : e.output)],
+          children: [SelectableText(e.output.trim().isEmpty ? 'Подробностей пока нет' : e.output)],
         );
       case EntryKind.command:
         return Container(
@@ -1328,12 +1433,12 @@ class _ChatPageState extends State<ChatPage> {
           decoration: BoxDecoration(color: _white, borderRadius: BorderRadius.circular(28)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             IconButton(tooltip: 'Создать чат', icon: const Icon(Icons.edit_square),
-                onPressed: _ready && !_forking && !_log.turnActive && widget.keeper.online ? _newChat : null),
+                onPressed: _ready && !_forking && !_log.turnActive && !_log.compacting && widget.keeper.online ? _newChat : null),
             IconButton(tooltip: 'Сводка', icon: const Icon(Icons.receipt_long_outlined), onPressed: _summary),
         if (_historyLoaded && widget.keeper.online)
           IconButton(icon: const Icon(Icons.copy_all_outlined),
               tooltip: 'Продолжить в копии',
-              onPressed: _forking || (!_ready && _error == null) ? null : _fork),
+              onPressed: _forking || _log.compacting || (!_ready && _error == null) ? null : _fork),
           ]),
         ),
       ]),
@@ -1344,6 +1449,9 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(
         children: [
           ConnectionBanner(widget.keeper),
+          if ((_ready || _historyLoaded) &&
+              MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom >= 300)
+            _limitIndicator(),
           if (_error != null && widget.keeper.online)
             Material(
               color: _danger,
@@ -1401,7 +1509,7 @@ class _ChatPageState extends State<ChatPage> {
                   ),
               ]),
             ),
-          if (_ready && !_forking) _composer(),
+          if (_ready && !_forking && !_log.compacting) _composer(),
           if (_error != null && _historyLoaded && widget.keeper.online)
             SafeArea(top: false, child: FilledButton.icon(
               onPressed: _forking ? null : _fork,
