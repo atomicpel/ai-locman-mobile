@@ -327,17 +327,25 @@ void main() {
     final input = find.byWidgetPredicate((widget) =>
         widget is TextField && widget.decoration?.hintText == 'Спросите…');
 
-    Future<void> send(WidgetTester tester, FakeClient client) async {
+    Future<void> send(WidgetTester tester, FakeClient client, {bool photo = false}) async {
       final keeper = ConnectionKeeper(client);
       await keeper.connect('ws://x', 't');
       addTearDown(keeper.dispose);
       await tester.pumpWidget(MaterialApp(
         home: HomePage(client: client, keeper: keeper, cwd: '/root',
+            pickImage: () async => XFile.fromData(base64Decode(pixel)),
             serverUrl: 'ws://x', onDisconnect: () {}),
       ));
       await tester.pumpAndSettle();
       expect(input, findsOneWidget);
-      await tester.enterText(input, prompt);
+      if (photo) {
+        await tester.tap(find.byTooltip('Прикрепить скриншот или фото'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Удалить изображение'), findsOneWidget);
+        expect(client.lastTurn, isNull);
+      } else {
+        await tester.enterText(input, prompt);
+      }
       await tester.pump();
       await tester.tap(find.byTooltip('Отправить'));
       await tester.pump();
@@ -345,6 +353,20 @@ void main() {
       await tester.pump();
       expect(client.calls.where((call) => call == 'thread/start'), hasLength(1));
     }
+
+    testWidgets('с главной можно отправить один снимок без текста', (tester) async {
+      final client = FakeClient()..customProvider = true;
+      await send(tester, client, photo: true);
+      expect(client.calls.where((call) => call == 'turn/start'), hasLength(1));
+      expect(client.lastTurn?['input'], [{'type': 'image', 'url': 'data:image/png;base64,$pixel'}]);
+    });
+
+    testWidgets('снимок остаётся на главной, если чат не создан', (tester) async {
+      final client = FakeClient()..customProvider = true..failStart = true;
+      await send(tester, client, photo: true);
+      expect(find.byTooltip('Удалить изображение'), findsOneWidget);
+      expect(client.calls, isNot(contains('turn/start')));
+    });
 
     testWidgets('ChatPage автоматически отправляет initialPrompt ровно один раз',
         (tester) async {
@@ -469,6 +491,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 6));
     expect(client.cpuReads, 3);
+    expect(find.textContaining('Последний замер:'), findsOneWidget);
   });
 
   testWidgets('GitHub готовит черновик и запрашивает подтверждение у пользователя', (tester) async {

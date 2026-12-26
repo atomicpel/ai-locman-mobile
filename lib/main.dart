@@ -12,8 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'chat_log.dart';
+import 'chat_search.dart';
 import 'codex_client.dart';
 import 'connection_keeper.dart';
+import 'image_preview.dart';
 import 'server_metrics.dart';
 
 part 'approval_sheet.dart';
@@ -410,6 +412,26 @@ Future<XFile?> _gallery() => ImagePicker().pickImage(
     source: ImageSource.gallery, maxWidth: 2048, maxHeight: 4096,
     imageQuality: 92, requestFullMetadata: false);
 
+Future<_Attachment?> _readImage(Future<XFile?> Function() pickImage) async {
+  final file = await pickImage();
+  if (file == null) return null;
+  const limit = 4 * 1024 * 1024;
+  if (await file.length() > limit) {
+    throw const FormatException('Изображение больше 4 МБ. Обрежьте снимок и повторите.');
+  }
+  final bytes = await file.readAsBytes();
+  final mime = switch (bytes) {
+    [137, 80, 78, 71, 13, 10, 26, 10, ...] => 'image/png',
+    [255, 216, 255, ...] => 'image/jpeg',
+    [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ...] => 'image/webp',
+    _ => throw const FormatException('Выберите снимок PNG, JPEG или WebP'),
+  };
+  return (bytes: bytes, mime: mime);
+}
+
+String _imageError(Exception error) => error is FormatException
+    ? error.message : 'Не удалось открыть изображение. Попробуйте ещё раз.';
+
 class ChatDrafts {
   final _current = <String, _Draft>{};
   final _pending = <String, List<_Draft>>{};
@@ -537,7 +559,7 @@ class _ChatPageState extends State<ChatPage> {
     } else {
       _ready = true;
       final prompt = widget.initialPrompt;
-      if (prompt != null && prompt.trim().isNotEmpty) {
+      if (prompt != null && (prompt.trim().isNotEmpty || _image != null)) {
         _input.text = prompt;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _input.text == prompt) unawaited(_send());
@@ -776,28 +798,10 @@ class _ChatPageState extends State<ChatPage> {
     final thread = _threadId;
     bool current() => mounted && thread == _threadId;
     try {
-      final file = await widget.pickImage();
-      if (file == null || !current()) return;
-      const limit = 4 * 1024 * 1024;
-      if (await file.length() > limit) {
-        if (current()) _snack('Изображение больше 4 МБ. Обрежьте снимок и повторите.');
-        return;
-      }
-      final bytes = await file.readAsBytes();
-      if (!current()) return;
-      final mime = switch (bytes) {
-        [137, 80, 78, 71, 13, 10, 26, 10, ...] => 'image/png',
-        [255, 216, 255, ...] => 'image/jpeg',
-        [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ...] => 'image/webp',
-        _ => null,
-      };
-      if (mime == null) {
-        _snack('Выберите снимок PNG, JPEG или WebP');
-        return;
-      }
-      setState(() => _image = (bytes: bytes, mime: mime));
-    } on Exception {
-      if (current()) _snack('Не удалось открыть изображение. Попробуйте ещё раз.');
+      final image = await _readImage(widget.pickImage);
+      if (current() && image != null) setState(() => _image = image);
+    } on Exception catch (error) {
+      if (current()) _snack(_imageError(error));
     } finally {
       _picking = false;
     }
@@ -955,6 +959,13 @@ class _ChatPageState extends State<ChatPage> {
                       'Отправь готовые коммиты текущей ветки в GitHub через git push '
                       'без force. Не добавляй файлы автоматически.',
                 ].join('\n');
+              }),
+            ),
+            ListTile(
+              leading: const Icon(Icons.search, color: _ink),
+              title: const Text('Поиск по сообщениям'),
+              onTap: () => Navigator.of(ctx).pop<VoidCallback>(() {
+                _chatSheet<void>((_) => ChatSearch(_log.entries.toList()));
               }),
             ),
             ListTile(
@@ -1335,9 +1346,7 @@ class _ChatPageState extends State<ChatPage> {
               scrollDirection: Axis.horizontal,
               child: Row(children: [
                 if (_image case final image?) ...[
-                  Image.memory(image.bytes, width: 64, height: 64, cacheWidth: 144,
-                      semanticLabel: 'Прикреплённое изображение',
-                      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined)),
+                  ImagePreview(image.bytes),
                   IconButton(tooltip: 'Удалить изображение', icon: const Icon(Icons.close),
                       onPressed: () => setState(() => _image = null)),
                 ],

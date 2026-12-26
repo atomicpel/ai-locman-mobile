@@ -6,6 +6,7 @@ class HomePage extends StatefulWidget {
   final String cwd;
   final String serverUrl;
   final VoidCallback onDisconnect;
+  final Future<XFile?> Function() pickImage;
   const HomePage({
     super.key,
     required this.client,
@@ -13,6 +14,7 @@ class HomePage extends StatefulWidget {
     required this.cwd,
     required this.serverUrl,
     required this.onDisconnect,
+    this.pickImage = _gallery,
   });
 
   @override
@@ -21,6 +23,9 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _drafts = ChatDrafts();
+  _Attachment? _image;
+  bool _picking = false;
+  String? _lastMetrics;
   int _tab = 0;
   int _metricsRefresh = 0;
   String? _model;
@@ -125,6 +130,7 @@ class _HomePageState extends State<HomePage> {
   void _onLink() {
     setState(() {});
     if (widget.keeper.generation == _generation) return;
+    _lastMetrics = null;
     _catalog = _tab == 2 ? _loadCatalog() : null;
     _generation = widget.keeper.generation;
     unawaited(_refresh());
@@ -162,6 +168,22 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _pickImage() async {
+    if (_picking || _creating || _chatOpen) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _picking = true);
+    try {
+      final image = await _readImage(widget.pickImage);
+      if (mounted && image != null) _image = image;
+    } on Exception catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_imageError(error))));
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
   Future<void> _openChat(String threadId, String title, {
     bool resume = true,
     String? provider,
@@ -170,6 +192,9 @@ class _HomePageState extends State<HomePage> {
     if (!widget.keeper.online || _chatOpen || (resume && _creating) ||
         ModalRoute.of(context)?.isCurrent != true) return;
     FocusScope.of(context).unfocus();
+    if (!resume && prompt != null && _image != null) {
+      _drafts._current[threadId] = (text: prompt, choices: const <Capability>[], image: _image);
+    }
     final route = MaterialPageRoute<void>(
         builder: (_) => ChatPage(
           client: widget.client,
@@ -179,6 +204,7 @@ class _HomePageState extends State<HomePage> {
           cwd: widget.cwd,
           resume: resume,
           initialPrompt: resume ? null : prompt,
+          pickImage: widget.pickImage,
           newChatModel: _model,
           newChatProvider: _chosenProvider,
           originalProvider: resume ? provider : _chosenProvider,
@@ -189,6 +215,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final result = Navigator.of(context).push(route);
       if (!resume && prompt != null && _draft.text.trim() == prompt) {
+        setState(() => _image = null);
         _draft.clear();
       }
       await result;
@@ -265,7 +292,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _home() {
-    final canStart = widget.keeper.online && !_creating;
+    final canStart = widget.keeper.online && !_creating && !_picking;
     final typography = Theme.of(context).textTheme;
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -305,7 +332,18 @@ class _HomePageState extends State<HomePage> {
                         contentPadding: EdgeInsets.all(10),
                       ),
                     ),
+                    if (_image case final image?)
+                      Row(children: [
+                        ImagePreview(image.bytes),
+                        IconButton(tooltip: 'Удалить изображение', icon: const Icon(Icons.close),
+                            onPressed: _creating || _picking ? null : () => setState(() => _image = null)),
+                      ]),
                     Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                      IconButton(
+                        tooltip: _image == null ? 'Прикрепить скриншот или фото' : 'Заменить изображение',
+                        icon: const Icon(Icons.photo_outlined),
+                        onPressed: _creating || _picking ? null : _pickImage,
+                      ),
                       Flexible(
                         child: TextButton.icon(
                           onPressed: canStart ? () => _newChat() : null,
@@ -320,7 +358,7 @@ class _HomePageState extends State<HomePage> {
                           final prompt = value.text.trim();
                           return IconButton.filled(
                             tooltip: 'Отправить',
-                            onPressed: canStart && prompt.isNotEmpty
+                            onPressed: canStart && (prompt.isNotEmpty || _image != null)
                                 ? () => _newChat(prompt: prompt) : null,
                             icon: _creating
                                 ? const SizedBox.square(dimension: 20,
@@ -357,7 +395,8 @@ class _HomePageState extends State<HomePage> {
               leading: const CircleAvatar(backgroundColor: _panelWarm,
                   child: Icon(Icons.dns_outlined, color: _ink)),
               title: const Text('Мой сервер'),
-              subtitle: Text(widget.cwd, maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text(_lastMetrics == null || !widget.keeper.online ? widget.cwd
+                  : 'Последний замер: $_lastMetrics', maxLines: 2, overflow: TextOverflow.ellipsis),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _selectTab(3),
             ),
@@ -491,7 +530,8 @@ class _HomePageState extends State<HomePage> {
       case 3:
         return ListView(children: [
           if (widget.keeper.online)
-            ServerMetrics(widget.client, key: ValueKey((_generation, _metricsRefresh))),
+            ServerMetrics(widget.client, key: ValueKey((_generation, _metricsRefresh)),
+                onSummary: (summary) => _lastMetrics = summary),
           ListTile(leading: const Icon(Icons.dns_outlined),
             title: const Text('Подключение'), subtitle: Text(widget.serverUrl)),
           ListTile(leading: const Icon(Icons.folder_outlined),
@@ -505,7 +545,7 @@ class _HomePageState extends State<HomePage> {
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
             onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.11')),
+                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.12')),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);
