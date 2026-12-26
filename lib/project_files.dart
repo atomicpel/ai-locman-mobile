@@ -17,7 +17,7 @@ typedef _Entry = ({String name, bool directory});
 class _ProjectFilesState extends State<ProjectFiles> {
   final _folders = <String>[];
   final _search = TextEditingController();
-  late Future<List<_Entry>> _listing = _load();
+  Future<List<_Entry>>? _listing;
   String get _path => [widget.root.replaceFirst(RegExp(r'/+$'), ''), ..._folders].join('/');
 
   bool _valid(String name) => name.isNotEmpty && name != '.' && name != '..' &&
@@ -54,7 +54,7 @@ class _ProjectFilesState extends State<ProjectFiles> {
       if (child != null) _folders.add(child);
       if (up && _folders.isNotEmpty) _folders.removeLast();
       _search.clear();
-      _listing = _load();
+      _listing = null;
     });
   }
 
@@ -89,7 +89,7 @@ class _ProjectFilesState extends State<ProjectFiles> {
           controller: _search, onChanged: (_) => setState(() {}),
           decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Найти в папке'),
         ))),
-        FutureBuilder<List<_Entry>>(future: _listing, builder: (context, snapshot) {
+        FutureBuilder<List<_Entry>>(future: _listing ??= _load(), builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const SliverToBoxAdapter(child: LinearProgressIndicator());
           }

@@ -19,7 +19,7 @@ class TurnModelPicker extends StatefulWidget {
 }
 
 class _TurnModelPickerState extends State<TurnModelPicker> {
-  late Future<Map<String, String>> _models = _load();
+  Future<Map<String, String>>? _models;
   String _query = '';
 
   Future<Map<String, String>> _load() async {
@@ -41,7 +41,7 @@ class _TurnModelPickerState extends State<TurnModelPicker> {
   void didUpdateWidget(TurnModelPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.client != widget.client || oldWidget.provider != widget.provider) {
-      _models = _load();
+      _models = null;
     }
   }
 
@@ -112,7 +112,7 @@ class _TurnModelPickerState extends State<TurnModelPicker> {
                 ]),
               ),
               FutureBuilder<Map<String, String>>(
-                future: _models,
+                future: _models ??= _load(),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
                     return const SliverToBoxAdapter(child: LinearProgressIndicator());
@@ -123,7 +123,7 @@ class _TurnModelPickerState extends State<TurnModelPicker> {
                       child: Column(children: [
                         Text(snapshot.hasError ? 'Не удалось загрузить модели' : 'Нет моделей'),
                         TextButton(
-                          onPressed: () => setState(() { _models = _load(); }),
+                          onPressed: () => setState(() { _models = null; }),
                           child: const Text('Повторить'),
                         ),
                       ]),
