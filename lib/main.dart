@@ -785,7 +785,7 @@ class _ChatPageState extends State<ChatPage> {
       if (!_log.compacting) _compactTimeout?.cancel();
       if (wasNear != _log.nearLimit || msg['method'] == 'turn/completed' ||
           msg['method'] == 'error' || (wasNear && msg['method'] == 'item/completed' &&
-          params['item'] is Map && params['item']['type'] == 'agentMessage')) {
+          params['item'] is Map && const ['agentMessage', 'collabAgentToolCall'].contains(params['item']['type']))) {
         _refreshHandoff();
       }
       setState(() {});
@@ -975,9 +975,10 @@ class _ChatPageState extends State<ChatPage> {
     final action = await _chatSheet<String>((sheet) => SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(log.limitReached ? 'Лимит ответов достигнут' : 'Ответов модели: ≈${log.replyCount} из $replyLimit',
+        Text(log.limitReached ? 'Лимит ответов достигнут' : log.usageLabel,
             style: Theme.of(sheet).textTheme.titleLarge),
-        const Text('Оценка по видимым ответам после сжатия. Провайдер может считать иначе. '
+        Text(log.tokenDetails),
+        const Text('Ответы считаются отдельно после сжатия. Провайдер может считать иначе. '
             'Сжатие оставит вас в этом чате. В новом чате выжимка откроется как черновик.'),
         if (log.turnActive) const Text('Для продолжения дождитесь окончания ответа или остановите его.'),
         Wrap(spacing: 8, children: [
@@ -1010,7 +1011,7 @@ class _ChatPageState extends State<ChatPage> {
     final color = _log.urgent ? _danger : _log.nearLimit ? const Color(0xff875000) : _accent;
     final label = _log.compacting ? 'Сжимаем чат…' : _log.limitReached
         ? 'Лимит достигнут · сжать или перенести'
-        : '≈${_log.replyCount}/$replyLimit · ${_log.urgent ? 'Сжать или перенести' : _log.nearLimit ? 'Выжимка готова' : 'Ответы модели'}';
+        : '${_log.usageLabel}${_log.urgent ? ' · Сжать или перенести' : _log.nearLimit ? ' · Пора сжать' : ''}';
     return Material(
       color: color.withAlpha(15),
       child: InkWell(onTap: _showLimit, child: Padding(

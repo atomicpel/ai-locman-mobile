@@ -13,7 +13,7 @@ String _agentStatus(dynamic status) => switch (status) {
       'interrupted' => 'прервано',
       'shutdown' => 'остановлен',
       'notFound' => 'не найден',
-      _ => status?.toString() ?? 'статус неизвестен',
+      _ => 'статус неизвестен',
     };
 
 class ChatEntry {
@@ -22,6 +22,7 @@ class ChatEntry {
   String text;
   String output;
   String footer;
+  Map<String, String> agentStates;
 
   /// Задан у сообщения, отправленного с этого телефона и ещё не
   /// подтверждённого сервером.
@@ -33,6 +34,7 @@ class ChatEntry {
     this.text, {
     this.output = '',
     this.footer = '',
+    this.agentStates = const {},
     this.clientId,
   });
 
@@ -65,15 +67,14 @@ String describeTurnError(dynamic error) {
   final message = error is Map ? error['message']?.toString() ?? '' : '';
   final lower = message.toLowerCase();
   if (lower.contains('client_not_allowed')) {
-    return 'Провайдер не разрешает этот клиент. Выберите на сервере '
-        'провайдера или модель с поддержкой Codex app-server.';
+    return 'Провайдер не разрешает этот клиент. Запросите у провайдера доступ для этого клиента.';
   }
   if (lower.contains('401 unauthorized') || lower.contains('invalid_api_key') ||
       lower.contains('missing environment variable')) {
     return 'Проверьте API-ключ провайдера на сервере. '
         'Это не токен подключения телефона.';
   }
-  if (lower.contains('403 forbidden')) {
+  if (RegExp(r'\b(?:http\s+403|403 forbidden|api error:\s*403)\b').hasMatch(lower)) {
     return 'Провайдер запретил доступ. Проверьте права ключа и доступ к модели.';
   }
   if (lower.contains('429 too many requests')) {
@@ -88,11 +89,30 @@ class ChatLog {
   bool limitReached = false;
   bool compacting = false;
   int get replyCount => _replies.length;
-  bool get nearLimit => limitReached || replyCount >= 80;
-  bool get urgent => limitReached || replyCount >= 95;
+  int? _usedTokens;
+  int? _window;
+  int? get contextPercent => _window == null ? null :
+      (_usedTokens! * 100 ~/ _window!).clamp(0, 100).toInt();
+  String get usageLabel => [
+    if (contextPercent != null) 'Контекст ≈$contextPercent%',
+    '≈$replyCount/$replyLimit ответов',
+  ].join(' · ');
+  String get tokenDetails => _window == null ? 'Размер контекста пока неизвестен.' :
+      'Последний запрос с ответом: $_usedTokens из $_window токенов.';
+  bool get nearLimit => limitReached || replyCount >= 80 || (contextPercent ?? 0) >= 80;
+  bool get urgent => limitReached || replyCount >= 95 || (contextPercent ?? 0) >= 95;
+
+  void _updateUsage(dynamic usage) {
+    final last = usage is Map ? usage['last'] : null;
+    final used = last is Map ? last['totalTokens'] : null;
+    final window = usage is Map ? usage['modelContextWindow'] : null;
+    _usedTokens = used is int && used >= 0 ? used : null;
+    _window = _usedTokens != null && window is int && window > 0 ? window : null;
+  }
 
   void _compacted(String key) {
     if (!_compactions.add(key)) return;
+    _updateUsage(null);
     _replies.clear();
     limitReached = false;
     compacting = false;
@@ -136,6 +156,7 @@ class ChatLog {
 
   /// Полная перезагрузка из ответа thread/read.
   void load(Map<String, dynamic> thread) {
+    _updateUsage(null);
     _replies.clear();
     _compactions.clear();
     limitReached = false;
@@ -183,6 +204,9 @@ class ChatLog {
     final itemId = params['itemId']?.toString() ?? '';
     final delta = params['delta'];
     switch (method) {
+      case 'thread/tokenUsage/updated':
+        _updateUsage(params['tokenUsage']);
+        return true;
       case 'thread/compacted':
         _compacted('turn:${params['turnId']}');
         return true;
@@ -362,6 +386,12 @@ class ChatLog {
           }
         }
         _put(ChatEntry(EntryKind.agent, id, '$action · ${_agentStatus(status)}',
+            agentStates: {
+              if (states is Map)
+                for (final receiver in states.keys)
+                  if (states[receiver] is Map)
+                    '$receiver': _agentStatus(states[receiver]['status']),
+            },
             output: details.join('\n\n')));
       case 'mcpToolCall':
         _put(ChatEntry(
@@ -382,6 +412,7 @@ class ChatLog {
     }
     existing.text = e.text;
     existing.footer = e.footer;
+    existing.agentStates = {...existing.agentStates, ...e.agentStates};
     if (e.output.isNotEmpty) existing.output = e.output;
   }
 

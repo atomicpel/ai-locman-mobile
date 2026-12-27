@@ -11,10 +11,10 @@ final _sensitive = RegExp(
 );
 final _selection = RegExp(r'^\s*Выбор: (навык|агент|инструмент) .*$', multiLine: true);
 final _pending = RegExp(
-  r'(?:осталось|не завершено|не удалось|следующий шаг|нужно ещё|todo:)[^\n]*',
+  r'остал(?:ось|ись)|оста[её]тся|не завершено|не удалось|не проверен|не исправлен|следующи[ей] шаг|нужно ещ[её]|предстоит|незаверш[её]нное:|todo:|\[ \]|❌',
   caseSensitive: false,
 );
-final _agentKeywords = ['завершено', 'ошибка', 'прервано'];
+final _bullet = RegExp(r'^(?:[-*•—]|\d+[.)])\s+');
 
 String _clean(String text) => text
     .replaceAll(_blocks, ' ')
@@ -22,21 +22,46 @@ String _clean(String text) => text
     .replaceAll(_selection, '')
     .trim();
 
-String _short(String text) {
+String _short(String text, [int limit = 720]) {
   final line = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-  if (line.length <= 220) return line;
-  return '${String.fromCharCodes(line.runes.take(220))}…';
+  if (line.length <= limit) return line;
+  final points = line.runes.toList();
+  if (points.length <= limit) return line;
+  final tail = limit ~/ 3;
+  return '${String.fromCharCodes(points.take(limit - tail))} … ${String.fromCharCodes(points.skip(points.length - tail))}';
+}
+
+Iterable<String> _tasks(String text) sync* {
+  var inList = false;
+  for (final raw in text.split('\n')) {
+    final line = raw.trim().replaceAll('**', '');
+    if (line.isEmpty) continue;
+    if (_pending.hasMatch(line)) {
+      inList = line.endsWith(':') || line.startsWith('❌');
+    } else if (!inList || !_bullet.hasMatch(line)) {
+      inList = false;
+      continue;
+    }
+    yield _short(line, 260);
+  }
 }
 
 String buildHandoff(List<ChatEntry> entries) {
   String? goal;
   final requests = <String>[];
   final results = <String>[];
+  final tasks = <String>{};
+  final agents = <String, String>{};
   var answer = '';
   var status = '';
 
   void finishReply() {
     if (answer.isEmpty) return;
+    for (final task in _tasks(answer)) {
+      tasks.remove(task);
+      tasks.add(task);
+      if (tasks.length > 10) tasks.remove(tasks.first);
+    }
     results.add(_short(answer));
     if (results.length > 3) results.removeAt(0);
     answer = '';
@@ -44,7 +69,7 @@ String buildHandoff(List<ChatEntry> entries) {
 
   for (final entry in entries) {
     if (entry.kind == EntryKind.user) {
-      final request = _short(_clean(entry.text));
+      final request = _short(_clean(entry.text), goal == null ? 1400 : 600);
       if (request.isEmpty) continue;
       finishReply();
       if (goal == null) {
@@ -58,9 +83,15 @@ String buildHandoff(List<ChatEntry> entries) {
       final text = _clean(entry.text);
       if (text.isEmpty) continue;
       answer = text;
-      status = _short(_pending.firstMatch(text)?.group(0) ?? '');
+      status = '';
+    } else if (entry.kind == EntryKind.agent) {
+      agents.addAll(entry.agentStates);
     } else if (entry.kind == EntryKind.error) {
       status = 'Последний запрос завершился ошибкой.';
+      if (entry.text.contains('403') || entry.text.startsWith('Провайдер запретил') ||
+          entry.text.startsWith('Провайдер не разрешает')) {
+        status += ' Провайдер отказал в доступе.';
+      }
     } else if (entry.kind == EntryKind.system && entry.itemId.startsWith('stop:')) {
       status = 'Последний запрос прерван.';
     }
@@ -68,8 +99,10 @@ String buildHandoff(List<ChatEntry> entries) {
   finishReply();
   if (goal == null && results.isEmpty && status.isEmpty) return '';
 
-  final agentNote = _agentKeywords.fold('', (prev, key) =>
-      prev + (status.toLowerCase().contains(key) ? ' · Агент: $key' : ''));
+  final counts = <String, int>{};
+  for (final state in agents.values) {
+    counts.update(state, (count) => count + 1, ifAbsent: () => 1);
+  }
 
   return [
     'Исходная цель: ${goal ?? 'не указана'}',
@@ -79,7 +112,12 @@ String buildHandoff(List<ChatEntry> entries) {
     'Результаты:',
     if (results.isEmpty) '— Пока нет.',
     for (final result in results) '— $result',
-    'Незавершённое: ${status.isEmpty ? 'не указано' : status}',
-    'Информация об агенте:${_agentStatusNote(status)}',
+    if (counts.isNotEmpty)
+      'Агенты: ${counts.entries.map((item) => '${item.key}: ${item.value}').join(', ')}',
+    if (status.isNotEmpty) status,
+    if (tasks.isNotEmpty)
+      'Незавершённое (проверьте актуальность):\n— ${tasks.join('\n— ')}'
+    else if (status.isEmpty)
+      'Явных открытых задач не найдено. Сверьте результат с целью.',
   ].join('\n');
 }

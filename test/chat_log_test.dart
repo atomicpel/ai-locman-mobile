@@ -11,6 +11,37 @@ Map<String, dynamic> userItem(String id, String? clientId, String text) => {
     };
 
 void main() {
+  test('контекст по последнему запросу, отдельно от лимита ответов', () {
+    final log = ChatLog();
+    void update(int used, int? window) {
+      log.apply('thread/tokenUsage/updated', {
+        'tokenUsage': {
+          'last': {'totalTokens': used}, 'total': {'totalTokens': 900000},
+          'modelContextWindow': window,
+        },
+      });
+    }
+    update(799, 1000);
+    expect(log.nearLimit, isFalse);
+    update(800, 1000);
+    expect(log.usageLabel, contains('80%'));
+    expect(log.nearLimit, isTrue);
+    expect(log.urgent, isFalse);
+    update(950, 1000);
+    expect(log.urgent, isTrue);
+    expect(log.replyCount, 0);
+    log.apply('thread/compacted', {'turnId': 'turn'});
+    expect(log.contextPercent, isNull);
+    for (final window in [0, null]) {
+      update(1000, window);
+      expect(log.nearLimit, isFalse);
+    }
+    update(1100, 1000);
+    expect(log.contextPercent, 100);
+    log.load({});
+    expect(log.contextPercent, isNull);
+  });
+
   test('один ответ учитывается один раз, сжатие только после подтверждения', () {
     final log = ChatLog();
     for (var index = 1; index <= 95; index++) {
@@ -87,6 +118,8 @@ void main() {
   });
 
   test('отказ клиента не путается с ошибкой ключа или лимитом', () {
+    expect(describeTurnError({'message': 'API Error: 403 Upstream provider returned HTTP 403'}),
+        contains('запретил доступ'));
     expect(describeTurnError({'message': '403 Forbidden: client_not_allowed'}),
         contains('не разрешает этот клиент'));
     expect(describeTurnError({'message': '429 Too Many Requests'}),

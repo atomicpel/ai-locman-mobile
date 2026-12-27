@@ -45,8 +45,37 @@ void main() {
     final summary = buildHandoff([
       ChatEntry(EntryKind.assistant, '', '${'текст ' * 500}\nОсталось проверить'),
     ]);
-    expect(summary.length, lessThan(500));
-    expect(summary, endsWith('Незавершённое: Осталось проверить'));
+    expect(summary.length, lessThan(1000));
+    expect(summary, endsWith('— Осталось проверить'));
+  });
+
+  test('переносит конец цели и список из середины предыдущего ответа', () {
+    final summary = buildHandoff([
+      ChatEntry(EntryKind.user, '', '${'цель ' * 500}без публикации'),
+      ChatEntry(EntryKind.assistant, '', '${'текст ' * 500}\n**Осталось:**\n'
+          '1. Проверить APK\n2. Проверить Telegram\n${'текст ' * 500}'),
+      ChatEntry(EntryKind.user, '', 'Статус?'),
+      ChatEntry(EntryKind.assistant, '', 'Продолжаю'),
+    ]);
+    expect(summary, contains('без публикации'));
+    expect(summary, contains('Проверить APK'));
+    expect(summary, contains('Проверить Telegram'));
+  });
+
+  test('использует последние состояния агентов без их логов и идентификаторов', () {
+    final log = ChatLog()..addLocalUser('Сборка', 'request');
+    for (final state in ['running', 'failed']) {
+      log.apply('item/completed', {
+        'item': {
+          'type': 'collabAgentToolCall', 'id': state, 'status': 'completed',
+          'agentsStates': {'privateId': {'status': state, 'message': 'privateLog'}},
+        },
+      });
+    }
+    final summary = buildHandoff(log.entries);
+    expect(summary, contains('Агенты: ошибка: 1'));
+    expect(summary, isNot(contains('в работе')));
+    expect(summary, isNot(contains('private')));
   });
 
   test('различает ожидание, остановку и ошибку без текста ошибки', () {
