@@ -507,7 +507,7 @@ class _ChatPageState extends State<ChatPage> {
   /// В потоке уже есть (или могли появиться) сообщения. Пустой новый поток
   /// сервер на диск не пишет, поэтому thread/resume для него невозможен.
   late bool _persisted = widget.resume;
-  late int _generation = widget.keeper.generation;
+  late int _generation;
   bool _ready = false;
   bool _forking = false;
   String _handoff = '';
@@ -571,6 +571,7 @@ class _ChatPageState extends State<ChatPage> {
       if (has != _hasText && mounted) setState(() => _hasText = has);
     });
     _notifSub = widget.client.notifications.listen(_onNotification);
+    _generation = widget.keeper.generation;
     widget.keeper.addListener(_onLink);
     if (_persisted) {
       unawaited(_open());
