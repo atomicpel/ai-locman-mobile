@@ -1022,95 +1022,28 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _limitIndicator() {
-    // Determine indication state and action
-    final isUrgent = _log.urgent;
-    final isNear = _log.nearLimit && !_log.limitReached;
-    final shouldCompact = isUrgent || (isNear && _log.replyCount >= 75);
-    final color = isUrgent ? _danger : isNear ? const Color(0xff875000) : _accent;
-    
-    // Build label with clear action suggestion
-    String indicationLabel;
-    if (_log.compacting) {
-      indicationLabel = 'Сжимаем чат…';
-    } else if (_log.limitReached) {
-      indicationLabel = 'Лимит достигнут · Сжать или начать новый чат';
-    } else if (shouldCompact) {
-      indicationLabel = 'Контекст близок к лимиту · Сжать сейчас';
-    } else if (isNear) {
-      indicationLabel = 'Рекомендуется сжать · ${_log.usageLabel}';
-    } else if (isUrgent) {
-      indicationLabel = 'Срочно: контекст переполнен · Сжать';
-    } else {
-      indicationLabel = '';
-    }
-    
-    // Show compact action button when appropriate
-    Widget? actionWidget;
-    final canCompact = !_log.compacting && !_log.limitReached && widget.keeper.online;
-    final canTransfer = !_log.compacting && widget.keeper.online;
-    
-    if (shouldCompact || isUrgent) {
-      actionWidget = Padding(
-        padding: const EdgeInsets.only(left: 8),
-        child: Tooltip(
-          message: shouldCompact ? 'Сжать чат' : 'Сжать и начать новый чат',
-          child: IconButton(
-            icon: Icon(shouldCompact ? Icons.remove_circle_outline : Icons.new_releases_outlined,
-                color: color, size: 20),
-            tooltip: shouldCompact ? 'Сжать чат' : 'Сжать и начать новый чат',
-            onPressed: shouldCompact && canCompact
-                ? () => _compact()
-                : canTransfer
-                    ? () => _showLimit().then((action) {
-                        if (action == 'transfer') _newChat(handoff: _log.turnActive || _handoff.isEmpty ? buildHandoff(_log.entries) : _handoff);
-                      })
-                    : null,
-          ),
-        ),
-      );
-    }
-    
+    final color = _log.urgent ? _danger : _log.nearLimit ? const Color(0xff875000) : _accent;
+    final label = switch (_log) {
+      ChatLog(compacting: true) => 'Сжимаем чат…',
+      ChatLog(limitReached: true) => 'Лимит достигнут · Сжать или начать новый чат',
+      ChatLog(urgent: true) => '${_log.usageLabel} · Сжать сейчас или перенести',
+      ChatLog(nearLimit: true) => '${_log.usageLabel} · Рекомендуется сжать',
+      _ => _log.usageLabel,
+    };
     return Material(
       color: color.withAlpha(20),
       child: InkWell(
         onTap: _showLimit,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (indicationLabel.isNotEmpty)
-              Row(
-                children: [
-                  Icon(
-                    shouldCompact || isUrgent ? Icons.warning_amber : Icons.data_usage,
-                    size: 20,
-                    color: color,
-                  ),
-                  const SizedBox(width: 6),
-                  if (shouldCompact)
-                    const Text(
-                      '· ',
-                      style: TextStyle(fontSize: 12, color: Color(0xff875000)),
-                    ),
-                  Expanded(
-                    child: Text(
-                      indicationLabel,
-                      style: TextStyle(
-                        color: color,
-                        fontWeight: FontWeight.w600,
-                        fontSize: shouldCompact ? 12 : 13,
-                      ),
-                      overflow: TextOverflow.fade,
-                    ),
-                  ),
-                ],
-              ),
-            const SizedBox(width: 8),
-            actionWidget ?? const SizedBox.shrink(),
-            Icon(
-              _log.compacting ? Icons.autorenew : Icons.chevron_right,
-              size: 18,
-              color: color,
-            ),
+          child: Row(children: [
+            Icon(_log.urgent ? Icons.warning_amber : Icons.data_usage,
+                size: 20, color: color),
+            const SizedBox(width: 6),
+            Expanded(child: Text(label, style: TextStyle(
+                color: color, fontWeight: FontWeight.w600, fontSize: 13))),
+            Icon(_log.compacting ? Icons.autorenew : Icons.chevron_right,
+                size: 18, color: color),
           ]),
         ),
       ),
