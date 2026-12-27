@@ -5,6 +5,7 @@ import 'package:ai_locman_mobile/codex_client.dart';
 import 'package:ai_locman_mobile/connection_keeper.dart';
 import 'package:ai_locman_mobile/main.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -295,6 +296,29 @@ void main() {
     await tester.pump();
     expect(client.lastTurn?['model'], 'vendor/example');
     expect(client.lastTurn?.containsKey('modelProvider'), isFalse);
+  });
+
+  testWidgets('перенаправление видно после уведомления и только в своём чате', (tester) async {
+    final client = await openChat(tester);
+    void reroute(String thread) => client.notify('model/rerouted', {
+      'threadId': thread, 'fromModel': 'first', 'toModel': 'second',
+    });
+    reroute('another');
+    await tester.pumpAndSettle();
+    expect(find.text('⚠ Перенаправление'), findsNothing);
+    reroute('t1');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    await tester.tap(find.text('⚠ Перенаправление'));
+    await tester.pumpAndSettle();
+    expect(find.text('first → second'), findsOneWidget);
+    await tester.tap(find.text('Скрыть предупреждение'));
+    await tester.pumpAndSettle();
+    expect(find.text('⚠ Перенаправление'), findsNothing);
+    expect(client.threadModel('t1'), isNull);
+    expect(client.lastTurn, isNull);
   });
 
   testWidgets('повторное открытие выбора агентов не наслаивает окна', (tester) async {
@@ -624,7 +648,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Ещё'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Push в GitHub'));
+    await tester.tap(find.text('Отправить изменения на GitHub'));
     await tester.pumpAndSettle();
     expect(client.lastTurn, isNull);
     await tester.tap(find.byTooltip('Отправить'));
@@ -837,10 +861,25 @@ void main() {
     expect(find.textContaining('доступ к модели не настроен'), findsNothing);
   });
 
+  testWidgets('русские действия редактирования при английском языке устройства', (tester) async {
+    tester.binding.platformDispatcher.localeTestValue = const Locale('en', 'US');
+    addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
+    await tester.pumpWidget(const AiLocmanApp());
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(TextField).first);
+    final labels = MaterialLocalizations.of(context);
+    expect(Localizations.localeOf(context).languageCode, 'ru');
+    expect(labels.cutButtonLabel.toLowerCase(), 'вырезать');
+    expect(labels.copyButtonLabel.toLowerCase(), 'копировать');
+    expect(labels.pasteButtonLabel.toLowerCase(), 'вставить');
+    expect(labels.selectAllButtonLabel.toLowerCase(), matches(RegExp(r'^(выделить|выбрать) вс[её]$')));
+    expect(labels.closeButtonTooltip.toLowerCase(), 'закрыть');
+  });
+
   testWidgets('стартует с экрана подключения', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     await tester.pumpWidget(const AiLocmanApp());
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Подключиться'), findsOneWidget);
   });
 
@@ -874,6 +913,32 @@ void main() {
     expect(find.text('ответ'), findsOneWidget);
     expect(find.byTooltip('Копировать ответ'), findsOneWidget);
     expect(find.text('чужое'), findsNothing);
+  });
+
+  testWidgets('своё сообщение: контрастное выделение и копирование только видимого текста', (tester) async {
+    await openChat(tester);
+    const message = 'Сделай пуш\nпосле проверки';
+    await tester.enterText(find.byType(TextField), message);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final editable = find.descendant(of: find.byType(SelectableText), matching: find.byType(EditableText));
+    final field = tester.widget<EditableText>(editable);
+    expect(field.selectionColor, const Color(0xFF020819));
+    expect(field.style.color, Colors.white);
+    expect(TextSelectionTheme.of(tester.element(editable)).selectionHandleColor,
+        const Color(0xFFFFB347));
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'] as String;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.tap(find.byTooltip('Копировать своё сообщение'));
+    await tester.pump();
+    expect(copied, message);
   });
 
   testWidgets('при сбое отправки текст возвращается в поле', (tester) async {

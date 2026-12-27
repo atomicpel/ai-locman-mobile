@@ -3,6 +3,14 @@ import 'package:ai_locman_mobile/chat_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('выжимка не переносит служебную приписку к запросу Git', () {
+    final entry = ChatEntry(EntryKind.user, '1', 'Отправь изменения на GitHub\n$gitApprovalHint');
+    final summary = buildHandoff([entry]);
+    expect(summary, contains('Отправь изменения на GitHub'));
+    expect(summary, isNot(contains('Если для запрошенной Git-операции')));
+    expect(entry.text, endsWith(gitApprovalHint));
+  });
+
   test('пустая история и служебные записи не дают сводки', () {
     expect(buildHandoff([]), isEmpty);
     expect(buildHandoff([

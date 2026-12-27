@@ -2,6 +2,10 @@
 /// Чистый Dart без Flutter, чтобы логику можно было проверять тестами.
 enum EntryKind { user, assistant, command, system, error, agent }
 
+const gitApprovalHint = 'Если для запрошенной Git-операции нужны запись или сеть, запроси '
+    'подтверждение конкретной команды через exec_command с '
+    'sandbox_permissions=require_escalated. При отказе остановись.';
+
 String userMessageLabel(String text, bool hasImage) =>
     hasImage ? ['[Изображение]', if (text.isNotEmpty) text].join('\n') : text;
 
@@ -41,6 +45,9 @@ class ChatEntry {
   static const _maxOutput = 4000;
 
   String get display {
+    if (kind == EntryKind.user && text.endsWith('\n$gitApprovalHint')) {
+      return text.substring(0, text.length - gitApprovalHint.length - 1);
+    }
     final out = output.trim();
     return <String>[
       if (text.isNotEmpty) text,

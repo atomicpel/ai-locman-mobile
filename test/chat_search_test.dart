@@ -18,6 +18,72 @@ Future<void> openSearch(WidgetTester tester, List<ChatEntry> entries) async {
 }
 
 void main() {
+  testWidgets('фильтр сохраняет запрос и показывает историю автора без запроса', (tester) async {
+    await openSearch(tester, [
+      ChatEntry(EntryKind.user, '1', 'Старая задача'),
+      ChatEntry(EntryKind.assistant, '2', 'Новый ответ'),
+      ChatEntry(EntryKind.user, '3', 'Новый вопрос'),
+    ]);
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'новый');
+    await tester.pumpAndSettle();
+    expect(find.text('Найдено сообщений: 2'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Мои'));
+    await tester.pumpAndSettle();
+    expect(find.text('Найдено сообщений: 1'), findsOneWidget);
+    expect(find.text('Вы'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Лоцман'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'новый');
+    expect(find.text('Вы'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Лоцман'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Мои'));
+    await tester.tap(find.byTooltip('Очистить поиск'));
+    await tester.pumpAndSettle();
+    expect(find.text('Найдено сообщений: 2'), findsOneWidget);
+    expect(find.text('Вы'), findsNWidgets(2));
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Все'));
+    await tester.pumpAndSettle();
+    expect(find.text('Введите слово или фразу'), findsOneWidget);
+  });
+
+  testWidgets('на узком экране с клавиатурой доступны фильтры и закрытие', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
+    await openSearch(tester, [
+      ChatEntry(EntryKind.error, '1', 'Сбой связи'),
+      ChatEntry(EntryKind.agent, '2', 'Сбой агента'),
+    ]);
+    await tester.enterText(find.byType(TextField), 'сбой');
+    await tester.pumpAndSettle();
+    await tester.drag(find.widgetWithText(ChoiceChip, 'Лоцман'), const Offset(-300, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Агенты'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Найдено сообщений: 1'), findsOneWidget);
+    expect(find.text('Агент').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Закрыть поиск').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('поиск не показывает служебное дополнение к запросу', (tester) async {
+    final entry = ChatEntry(EntryKind.user, '1', 'Сделай пуш\n$gitApprovalHint');
+    await openSearch(tester, [entry]);
+    await tester.enterText(find.byType(TextField), 'sandbox_permissions');
+    await tester.pumpAndSettle();
+    expect(find.text('Ничего не найдено'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'пуш');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Вы'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, 'Сделай пуш');
+    expect(entry.text, endsWith(gitApprovalHint));
+  });
+
   testWidgets('пустой чат и закрытие поиска', (tester) async {
     await openSearch(tester, []);
     expect(find.text('В чате пока нет сообщений'), findsOneWidget);
@@ -48,6 +114,22 @@ void main() {
     await tester.tap(find.byTooltip('Очистить поиск'));
     await tester.pump();
     expect(find.text('Введите слово или фразу'), findsOneWidget);
+  });
+
+  testWidgets('отказ буфера обмена не закрывает поиск', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') throw PlatformException(code: 'denied');
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await openSearch(tester, [ChatEntry(EntryKind.user, '1', 'Текст')]);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Мои'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Копировать сообщение'));
+    await tester.pumpAndSettle();
+    expect(find.text('Не удалось скопировать сообщение'), findsOneWidget);
+    expect(find.byType(ChatSearch), findsOneWidget);
   });
 
   testWidgets('просмотр и копирование всего сообщения вместо фрагмента', (tester) async {

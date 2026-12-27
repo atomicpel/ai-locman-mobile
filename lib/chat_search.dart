@@ -13,9 +13,20 @@ class ChatSearch extends StatefulWidget {
 }
 
 class _ChatSearchState extends State<ChatSearch> {
+  static const _filters = <EntryKind?, String>{
+    null: 'Все',
+    EntryKind.user: 'Мои',
+    EntryKind.assistant: 'Лоцман',
+    EntryKind.error: 'Ошибки',
+    EntryKind.command: 'Команды',
+    EntryKind.agent: 'Агенты',
+    EntryKind.system: 'Система',
+  };
+
   final _controller = TextEditingController();
   final _focus = FocusNode();
   String _query = '';
+  EntryKind? _filter;
 
   @override
   void dispose() {
@@ -29,9 +40,11 @@ class _ChatSearchState extends State<ChatSearch> {
     final query = _query.trim();
     final pattern = RegExp(RegExp.escape(query), caseSensitive: false);
     final results = <({EntryKind kind, String text, Match match})>[];
-    if (query.isNotEmpty) {
+    if (query.isNotEmpty || _filter != null) {
       for (final entry in widget.entries.reversed) {
+        if (_filter != null && entry.kind != _filter) continue;
         final text = entry.display;
+        if (text.trim().isEmpty) continue;
         final match = pattern.firstMatch(text);
         if (match != null) {
           results.add((kind: entry.kind, text: text, match: match));
@@ -43,84 +56,115 @@ class _ChatSearchState extends State<ChatSearch> {
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SizedBox(
         height: MediaQuery.sizeOf(context).height * .85,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 4, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      autofocus: true,
-                      controller: _controller,
-                      focusNode: _focus,
-                      textInputAction: TextInputAction.search,
-                      onChanged: (value) => setState(() => _query = value),
-                      onSubmitted: (_) => _focus.unfocus(),
-                      decoration: InputDecoration(
-                        labelText: 'Поиск в чате',
-                        prefixIcon: const Icon(Icons.search),
-                        suffixIcon: _query.isEmpty
-                            ? null
-                            : IconButton(
-                                tooltip: 'Очистить поиск',
-                                icon: const Icon(Icons.clear),
-                                onPressed: () {
-                                  _controller.clear();
-                                  setState(() => _query = '');
-                                  _focus.requestFocus();
-                                },
-                              ),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Закрыть поиск',
-                    icon: const Icon(Icons.keyboard_arrow_down),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            ),
-            if (results.isEmpty)
-              Expanded(
-                child: Center(
-                  child: Text(widget.entries.isEmpty
-                      ? 'В чате пока нет сообщений'
-                      : query.isEmpty
-                          ? 'Введите слово или фразу'
-                          : 'Ничего не найдено'),
-                ),
-              )
-            else ...[
-              Text('Найдено сообщений: ${results.length}'),
-              Expanded(
-                child: ListView.separated(
-                  key: ValueKey(query),
-                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                  itemCount: results.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final result = results[index];
-                    return _SearchResult(
-                      text: result.text,
-                      match: result.match,
-                      label: switch (result.kind) {
-                        EntryKind.user => 'Вы',
-                        EntryKind.assistant => 'Лоцман',
-                        EntryKind.command => 'Команда',
-                        EntryKind.system => 'Система',
-                        EntryKind.error => 'Ошибка',
-                        EntryKind.agent => 'Агент',
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ],
+        child: ScaffoldMessenger(
+          child: Scaffold(
+            resizeToAvoidBottomInset: false,
+            backgroundColor: Colors.transparent,
+            body: _searchBody(query, results),
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _searchBody(String query, List<({EntryKind kind, String text, Match match})> results) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 4, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  autofocus: true,
+                  controller: _controller,
+                  focusNode: _focus,
+                  textInputAction: TextInputAction.search,
+                  onChanged: (value) => setState(() => _query = value),
+                  onSubmitted: (_) => _focus.unfocus(),
+                  decoration: InputDecoration(
+                    labelText: 'Поиск в чате',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Очистить поиск',
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _controller.clear();
+                              setState(() => _query = '');
+                              _focus.requestFocus();
+                            },
+                          ),
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Закрыть поиск',
+                icon: const Icon(Icons.keyboard_arrow_down),
+                onPressed: () => Navigator.pop(context),
+              ),
+            ],
+          ),
+        ),
+        if (widget.entries.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [
+              for (final filter in _filters.entries)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: ChoiceChip(
+                    label: Text(filter.value),
+                    selected: _filter == filter.key,
+                    showCheckmark: false,
+                    onSelected: (selected) {
+                      _focus.unfocus();
+                      setState(() => _filter = selected ? filter.key : null);
+                    },
+                  ),
+                ),
+            ]),
+          ),
+        Expanded(
+          child: ListView.builder(
+            key: ValueKey((query, _filter)),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            itemCount: results.length + 1,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Text(
+                    widget.entries.isEmpty ? 'В чате пока нет сообщений'
+                        : query.isEmpty && _filter == null ? 'Введите слово или фразу'
+                        : results.isEmpty ? 'Ничего не найдено'
+                        : 'Найдено сообщений: ${results.length}',
+                    textAlign: TextAlign.center,
+                  ),
+                );
+              }
+              final result = results[index - 1];
+              return Column(children: [
+                if (index > 1) const Divider(height: 1),
+                _SearchResult(
+                  text: result.text,
+                  match: result.match,
+                  label: switch (result.kind) {
+                    EntryKind.user => 'Вы',
+                    EntryKind.assistant => 'Лоцман',
+                    EntryKind.command => 'Команда',
+                    EntryKind.system => 'Система',
+                    EntryKind.error => 'Ошибка',
+                    EntryKind.agent => 'Агент',
+                  },
+                ),
+              ]);
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -133,11 +177,17 @@ class _SearchResult extends StatelessWidget {
   const _SearchResult({required this.text, required this.match, required this.label});
 
   Future<void> _copy(BuildContext context) async {
-    await Clipboard.setData(ClipboardData(text: text));
+    String feedback;
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      feedback = 'Сообщение скопировано';
+    } on PlatformException {
+      feedback = 'Не удалось скопировать сообщение';
+    }
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Сообщение скопировано')));
+      ..showSnackBar(SnackBar(content: Text(feedback)));
   }
 
   @override

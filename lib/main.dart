@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -56,6 +57,9 @@ class AiLocmanApp extends StatelessWidget {
     final base = ThemeData(useMaterial3: true, colorSchemeSeed: _accent);
     return MaterialApp(
       title: 'AI Лоцман',
+      locale: const Locale('ru'),
+      supportedLocales: const [Locale('ru')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       debugShowCheckedModeBanner: false,
       theme: base.copyWith(
         scaffoldBackgroundColor: _background,
@@ -492,6 +496,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _picking = false;
   bool get _canSend => _hasText || _image != null;
   String? _pendingModel;
+  String? _lastReroute;
   late String? _lastModel = widget.client.threadModel(widget.threadId) ??
       (widget.resume ? null : widget.newChatModel);
   bool get _draftEmpty => _input.text.isEmpty && _choices.isEmpty && _image == null && _pendingModel == null;
@@ -544,6 +549,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _switchThread(String next) {
     _compactTimeout?.cancel();
+    _lastReroute = null;
     _handoff = '';
     _saveDraft();
     _lastModel = widget.client.threadModel(next);
@@ -791,7 +797,10 @@ class _ChatPageState extends State<ChatPage> {
     if (!mounted || params is! Map) return;
     if (params['threadId']?.toString() != _threadId) return;
     if (msg['method'] == 'model/rerouted') {
-      _snack('Сервер перенаправил запрос: ${params['fromModel']} → ${params['toModel']}.');
+      final from = params['fromModel'] ?? 'неизвестная модель';
+      final to = params['toModel'] ?? 'неизвестная модель';
+      setState(() => _lastReroute = '$from → $to');
+      _snack('Сервер перенаправил запрос: $_lastReroute.');
       return;
     }
     final wasNear = _log.nearLimit;
@@ -872,7 +881,7 @@ class _ChatPageState extends State<ChatPage> {
       for (final choice in choices) choice.instruction,
       text,
       if (RegExp(r'push|пуш|github|гитхаб', caseSensitive: false).hasMatch(text))
-        _gitApprovalHint,
+        gitApprovalHint,
     ].join('\n');
     if (_input.text.trim() == text) _input.clear();
     setState(() {
@@ -1076,6 +1085,42 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Future<void> _modelDetails() async {
+    final thread = _threadId;
+    final reroute = _lastReroute;
+    final action = await _chatSheet<String>((sheet) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Модель чата', style: Theme.of(sheet).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          SelectableText('Выбрано: ${_lastModel ?? 'по выбору сервера'}'),
+          if (_provider case final provider?) SelectableText('Провайдер: $provider'),
+          if (_pendingModel case final pending?)
+            SelectableText('После отправки: $pending'),
+          if (reroute != null) ...[
+            const Divider(),
+            const Text('Последнее перенаправление сервером', style: TextStyle(color: _danger)),
+            SelectableText(reroute),
+            const Text('Выбор в приложении не изменился.'),
+            TextButton(onPressed: () => Navigator.pop(sheet, 'dismiss'),
+                child: const Text('Скрыть предупреждение')),
+          ],
+          if (_ready && !_forking && widget.keeper.online)
+            OutlinedButton(onPressed: () => Navigator.pop(sheet, 'pick'),
+                child: const Text('Выбрать модель')),
+        ]),
+      ),
+    ), handle: true);
+    if (!mounted || thread != _threadId) return;
+    if (action == 'dismiss' && identical(reroute, _lastReroute)) {
+      setState(() => _lastReroute = null);
+    }
+    if (action == 'pick' && _ready && !_forking && widget.keeper.online) {
+      await _pickModel();
+    }
+  }
+
   Future<void> _pickModel() async {
     final thread = _threadId;
     final generation = _generation;
@@ -1116,7 +1161,7 @@ class _ChatPageState extends State<ChatPage> {
             ),
             ListTile(
               leading: const Icon(Icons.cloud_upload_outlined, color: _ink),
-              title: const Text('Push в GitHub'),
+              title: const Text('Отправить изменения на GitHub'),
               subtitle: const Text('Подготовить сообщение'),
               onTap: () => Navigator.of(ctx).pop<VoidCallback>(() {
                 final draft = _input.text.trimRight();
@@ -1205,25 +1250,54 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Future<void> _copyMessage(String text, {required bool own}) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      _snack(own ? 'Сообщение скопировано' : 'Ответ скопирован');
+    } on Exception {
+      _snack(own ? 'Не удалось скопировать сообщение' : 'Не удалось скопировать ответ');
+    }
+  }
+
   Widget _bubble(ChatEntry e) {
     switch (e.kind) {
       case EntryKind.user:
-        return Align(
-          alignment: Alignment.centerRight,
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(48, 6, 16, 6),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: const BoxDecoration(
-              color: _accent,
-              borderRadius: BorderRadius.only(
-                topLeft: Radius.circular(22), topRight: Radius.circular(22),
-                bottomLeft: Radius.circular(22), bottomRight: Radius.circular(5),
+        final visibleText = e.display;
+        const highlight = Color(0xFF020819);
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            IconButton(
+              tooltip: 'Копировать своё сообщение',
+              icon: const Icon(Icons.copy_outlined, size: 20, color: _accent),
+              onPressed: () => _copyMessage(visibleText, own: true),
+            ),
+            Flexible(
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(0, 6, 16, 6),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: const BoxDecoration(
+                  color: _accent,
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(22), topRight: Radius.circular(22),
+                    bottomLeft: Radius.circular(22), bottomRight: Radius.circular(5),
+                  ),
+                ),
+                child: TextSelectionTheme(
+                  data: TextSelectionTheme.of(context).copyWith(
+                    selectionColor: highlight,
+                    selectionHandleColor: const Color(0xFFFFB347),
+                  ),
+                  child: DefaultSelectionStyle.merge(
+                    selectionColor: highlight,
+                    child: SelectableText(visibleText,
+                        style: const TextStyle(color: _white, fontSize: 17, height: 1.35)),
+                  ),
+                ),
               ),
             ),
-            child: SelectableText(e.text.endsWith('\n$_gitApprovalHint')
-                ? e.text.substring(0, e.text.length - _gitApprovalHint.length - 1) : e.text,
-                style: const TextStyle(color: _white, fontSize: 17, height: 1.35)),
-          ),
+          ],
         );
       case EntryKind.agent:
         return ExpansionTile(
@@ -1283,14 +1357,7 @@ class _ChatPageState extends State<ChatPage> {
               IconButton(
                 tooltip: 'Копировать ответ',
                 icon: const Icon(Icons.copy_outlined, size: 20, color: _muted),
-                onPressed: () async {
-                  try {
-                    await Clipboard.setData(ClipboardData(text: e.text));
-                    if (mounted) _snack('Ответ скопирован');
-                  } on Exception {
-                    if (mounted) _snack('Не удалось скопировать ответ');
-                  }
-                },
+                onPressed: () => _copyMessage(e.text, own: false),
               ),
               ]),
             ],
@@ -1456,8 +1523,19 @@ class _ChatPageState extends State<ChatPage> {
     return Scaffold(
       backgroundColor: _panelWarm,
       appBar: AppBar(backgroundColor: _panelWarm, titleSpacing: 4,
-        title: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+        title: InkWell(
+          onTap: _modelDetails,
+          child: Tooltip(
+            message: 'Сведения о модели',
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Flexible(child: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
+              Flexible(child: Text(_lastReroute != null ? '⚠ Перенаправление' : _lastModel ?? 'По выбору сервера',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: _lastReroute != null ? _danger : _muted))),
+            ]),
+          ),
+        ),
         actions: [
         Container(
           margin: const EdgeInsets.only(right: 8),

@@ -69,7 +69,7 @@ String buildHandoff(List<ChatEntry> entries) {
 
   for (final entry in entries) {
     if (entry.kind == EntryKind.user) {
-      final request = _short(_clean(entry.text), goal == null ? 1400 : 600);
+      final request = _short(_clean(entry.display), goal == null ? 1400 : 600);
       if (request.isEmpty) continue;
       finishReply();
       if (goal == null) {

@@ -1,13 +1,15 @@
 name: ai_locman_mobile
 description: "AI Лоцман — мобильный клиент для Codex app-server: чат с телефона."
 publish_to: 'none'
-version: 2.0.0-dev.16+19
+version: 2.0.0-dev.17+20
 
 environment:
   sdk: ">=3.6.0 <4.0.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  flutter_localizations:
     sdk: flutter
   shared_preferences: ^2.5.3
   image_picker: ^1.1.2

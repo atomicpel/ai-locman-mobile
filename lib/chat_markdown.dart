@@ -1,9 +1,5 @@
 part of 'main.dart';
 
-const _gitApprovalHint = 'Если для запрошенной Git-операции нужны запись или сеть, запроси '
-    'подтверждение конкретной команды через exec_command с '
-    'sandbox_permissions=require_escalated. При отказе остановись.';
-
 class _AnswerLinks extends StatelessWidget {
   final String text;
   const _AnswerLinks(this.text);
