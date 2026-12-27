@@ -1,0 +1,64 @@
+name: Android UI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/locman-2]
+    paths:
+      - .github/workflows/android-ui.yml
+      - integration_test/**
+      - test_driver/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Prepare Android project and run widget tests
+        run: |
+          flutter create --no-pub --org app --project-name ai_locman_mobile --platforms android .
+          git restore -- lib test pubspec.yaml
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test test
+      - name: Enable hardware acceleration
+        run: |
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+      - name: Run offline chat on Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: flutter drive -d emulator-5554 --driver=test_driver/screenshots.dart --target=integration_test/chat_test.dart
+      - name: Check screenshots
+        run: |
+          for screen in 01-chat 02-limit 03-draft; do
+            file "report/screenshots/$screen.png" | grep -F 'PNG image data'
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-chat-api34
+          path: report/screenshots/*.png
+          retention-days: 3
+          if-no-files-found: warn
