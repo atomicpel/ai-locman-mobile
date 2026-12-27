@@ -60,9 +60,11 @@ void main() {
     ]);
     await tester.enterText(find.byType(TextField), 'сбой');
     await tester.pumpAndSettle();
-    await tester.drag(find.widgetWithText(ChoiceChip, 'Лоцман'), const Offset(-300, 0));
+    final agents = find.widgetWithText(ChoiceChip, 'Агенты');
+    await tester.ensureVisible(agents);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Агенты'));
+    expect(agents.hitTestable(), findsOneWidget);
+    await tester.tap(agents);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Найдено сообщений: 1'), findsOneWidget);

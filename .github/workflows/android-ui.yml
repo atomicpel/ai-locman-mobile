@@ -6,6 +6,9 @@ on:
     branches: [feature/locman-2]
     paths:
       - .github/workflows/android-ui.yml
+      - lib/**
+      - pubspec.yaml
+      - test/**
       - integration_test/**
       - test_driver/**
 
