@@ -491,7 +491,8 @@ class _ChatPageState extends State<ChatPage> {
   bool _picking = false;
   bool get _canSend => _hasText || _image != null;
   String? _pendingModel;
-  String? _lastModel;
+  late String? _lastModel = widget.client.threadModel(widget.threadId) ??
+      (widget.resume ? null : widget.newChatModel);
   bool get _draftEmpty => _input.text.isEmpty && _choices.isEmpty && _image == null && _pendingModel == null;
   late String _skillCwd = widget.cwd;
   final _scroll = ScrollController();
@@ -544,7 +545,7 @@ class _ChatPageState extends State<ChatPage> {
     _compactTimeout?.cancel();
     _handoff = '';
     _saveDraft();
-    _lastModel = null;
+    _lastModel = widget.client.threadModel(next);
     _threadId = next;
     _restoreDraft(_drafts._current.remove(next));
   }
@@ -616,12 +617,13 @@ class _ChatPageState extends State<ChatPage> {
     try {
       if (!_persisted) {
         final id = await widget.client.startThread(widget.cwd,
-            model: widget.newChatModel, provider: widget.newChatProvider);
+            model: _lastModel, provider: _provider);
         if (!current()) return;
         setState(() {
           final pending = _drafts._pending.remove(_threadId);
           if (pending != null) _drafts._pending[id] = pending;
           _threadId = id;
+          _lastModel = widget.client.threadModel(id) ?? _lastModel;
           _ready = true;
         });
         return;
@@ -631,7 +633,8 @@ class _ChatPageState extends State<ChatPage> {
       if (!current()) return;
       final recorded = thread['modelProvider'];
       setState(() {
-        if (thread['model'] is String) _lastModel = thread['model'] as String;
+        final saved = thread['model'];
+        if (saved is String && saved.trim().isNotEmpty) _lastModel ??= saved;
         _log.load(thread);
         _refreshHandoff();
         _skillCwd = thread['cwd'] is String ? thread['cwd'] as String : widget.cwd;
@@ -642,8 +645,11 @@ class _ChatPageState extends State<ChatPage> {
       if (recorded is String && recorded != _provider) {
         throw const CodexRpcException('Провайдер истории изменился');
       }
-      await widget.client.resumeThread(threadId, provider: _provider);
-      if (current()) setState(() => _ready = true);
+      await widget.client.resumeThread(threadId, provider: _provider, model: _lastModel);
+      if (current()) setState(() {
+        _lastModel = widget.client.threadModel(threadId) ?? _lastModel;
+        _ready = true;
+      });
     } catch (e) {
       if (!current()) return;
       final message = e.toString();
@@ -679,7 +685,8 @@ class _ChatPageState extends State<ChatPage> {
         ])),
       );
       if (provider == null || !current()) return;
-      final model = provider == widget.newChatProvider ? widget.newChatModel : null;
+      final model = provider == _provider ? _lastModel :
+          provider == widget.newChatProvider ? widget.newChatModel : null;
       final confirmed = await showDialog<bool>(context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Продолжить в копии?'),
@@ -742,13 +749,14 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => _forking = true);
     final generation = _generation;
     try {
+      final provider = _lastModel == null ? widget.newChatProvider : _provider;
       final id = await widget.client.startThread(widget.cwd,
-            model: widget.newChatModel, provider: widget.newChatProvider);
+          model: _lastModel ?? widget.newChatModel, provider: provider);
       if (!mounted || generation != _generation) return;
       setState(() {
         _openId++;
         _historyLoaded = false;
-        _provider = widget.newChatProvider;
+        _provider = provider;
         _expandedReplies.clear();
         _log = ChatLog();
         _switchThread(id);
@@ -779,6 +787,10 @@ class _ChatPageState extends State<ChatPage> {
     final params = msg['params'];
     if (!mounted || params is! Map) return;
     if (params['threadId']?.toString() != _threadId) return;
+    if (msg['method'] == 'model/rerouted') {
+      _snack('Сервер перенаправил запрос: ${params['fromModel']} → ${params['toModel']}.');
+      return;
+    }
     final wasNear = _log.nearLimit;
     if (_log.apply(
         msg['method'].toString(), Map<String, dynamic>.from(params))) {
@@ -1008,21 +1020,98 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _limitIndicator() {
-    final color = _log.urgent ? _danger : _log.nearLimit ? const Color(0xff875000) : _accent;
-    final label = _log.compacting ? 'Сжимаем чат…' : _log.limitReached
-        ? 'Лимит достигнут · сжать или перенести'
-        : '${_log.usageLabel}${_log.urgent ? ' · Сжать или перенести' : _log.nearLimit ? ' · Пора сжать' : ''}';
+    // Determine indication state and action
+    final isUrgent = _log.urgent;
+    final isNear = _log.nearLimit && !_log.limitReached;
+    final shouldCompact = isUrgent || (isNear && _log.replyCount >= 75);
+    final color = isUrgent ? _danger : isNear ? const Color(0xff875000) : _accent;
+    
+    // Build label with clear action suggestion
+    String indicationLabel;
+    if (_log.compacting) {
+      indicationLabel = 'Сжимаем чат…';
+    } else if (_log.limitReached) {
+      indicationLabel = 'Лимит достигнут · Сжать или начать новый чат';
+    } else if (shouldCompact) {
+      indicationLabel = 'Контекст близок к лимиту · Сжать сейчас';
+    } else if (isNear) {
+      indicationLabel = 'Рекомендуется сжать · ${_log.usageLabel}';
+    } else if (isUrgent) {
+      indicationLabel = 'Срочно: контекст переполнен · Сжать';
+    } else {
+      indicationLabel = '';
+    }
+    
+    // Show compact action button when appropriate
+    Widget? actionWidget;
+    final canCompact = !_log.compacting && !_log.limitReached && widget.keeper.online;
+    final canTransfer = !_log.compacting && widget.keeper.online;
+    
+    if (shouldCompact || isUrgent) {
+      actionWidget = Padding(
+        padding: const EdgeInsets.only(left: 8),
+        child: Tooltip(
+          message: shouldCompact ? 'Сжать чат' : 'Сжать и начать новый чат',
+          child: IconButton(
+            icon: Icon(shouldCompact ? Icons.remove_circle_outline : Icons.new_releases_outlined,
+                color: color, size: 20),
+            tooltip: shouldCompact ? 'Сжать чат' : 'Сжать и начать новый чат',
+            onPressed: shouldCompact && canCompact
+                ? () => _compact()
+                : canTransfer
+                    ? () => _showLimit().then((action) {
+                        if (action == 'transfer') _newChat(handoff: _log.turnActive || _handoff.isEmpty ? buildHandoff(_log.entries) : _handoff);
+                      })
+                    : null,
+          ),
+        ),
+      );
+    }
+    
     return Material(
-      color: color.withAlpha(15),
-      child: InkWell(onTap: _showLimit, child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-        child: Row(children: [
-          Icon(_log.nearLimit ? Icons.warning_amber : Icons.data_usage, size: 18, color: color),
-          const SizedBox(width: 8),
-          Expanded(child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600))),
-          Icon(Icons.chevron_right, color: color),
-        ]),
-      )),
+      color: color.withAlpha(20),
+      child: InkWell(
+        onTap: _showLimit,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (indicationLabel.isNotEmpty)
+              Row(
+                children: [
+                  Icon(
+                    shouldCompact || isUrgent ? Icons.warning_amber : Icons.data_usage,
+                    size: 20,
+                    color: color,
+                  ),
+                  const SizedBox(width: 6),
+                  if (shouldCompact)
+                    const Text(
+                      '· ',
+                      style: TextStyle(fontSize: 12, color: Color(0xff875000)),
+                    ),
+                  Expanded(
+                    child: Text(
+                      indicationLabel,
+                      style: TextStyle(
+                        color: color,
+                        fontWeight: FontWeight.w600,
+                        fontSize: shouldCompact ? 12 : 13,
+                      ),
+                      overflow: TextOverflow.fade,
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(width: 8),
+            actionWidget ?? const SizedBox.shrink(),
+            Icon(
+              _log.compacting ? Icons.autorenew : Icons.chevron_right,
+              size: 18,
+              color: color,
+            ),
+          ]),
+        ),
+      ),
     );
   }
 

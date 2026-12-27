@@ -442,12 +442,13 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _choose(String? model) async {
     final provider = _catalogProvider;
-    if (model != null) {
+    if (model != null || _model != null) {
       final confirmed = await showDialog<bool>(context: context,
         builder: (context) => AlertDialog(
           title: const Text('Модель для новых чатов'),
           scrollable: true,
-          content: Text('${provider ?? 'Сервер'} · $model\n\nСтоимость и доступность не проверены. '
+          content: Text(model == null ? 'Отменить выбор $_model и использовать модель сервера для новых чатов?' :
+              '${provider ?? 'Сервер'} · $model\n\nСтоимость и доступность не проверены. '
               'Запросы могут быть платными. История старых чатов не переносится.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false),

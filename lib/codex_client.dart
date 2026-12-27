@@ -564,6 +564,18 @@ bool isUsableBakedIp(String value) {
 
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.
 class CodexClient {
+  final _threadModels = <String, String>{};
+
+  String? threadModel(String threadId) => _threadModels[threadId];
+
+  void _confirmModel(String id, Map<String, dynamic> result, String? expected) {
+    final actual = result['model'];
+    if (expected != null && actual != expected) {
+      throw CodexRpcException('Сервер не подтвердил модель $expected. Отправка отключена.');
+    }
+    if (actual is String && actual.trim().isNotEmpty) _threadModels[id] = actual;
+  }
+
   WsTransport? _ws;
   int _session = 0;
   int _nextId = 0;
@@ -871,6 +883,7 @@ class CodexClient {
         thread['id'] is! String || thread['id'] == threadId || thread['id'] == '') {
       throw const CodexRpcException('Сервер не подтвердил копию и провайдера');
     }
+    _confirmModel(thread['id'] as String, res, model);
     return thread['id'] as String;
   }
 
@@ -891,20 +904,24 @@ class CodexClient {
       throw const CodexRpcException('Сервер не подтвердил провайдера');
     }
     if (thread is Map && thread['id'] is String) {
+      _confirmModel(thread['id'] as String, res, model);
       return thread['id'] as String;
     }
     throw const CodexRpcException('Сервер не вернул id потока');
   }
 
-  Future<void> resumeThread(String threadId, {String? provider}) async {
+  Future<void> resumeThread(String threadId, {String? provider, String? model}) async {
+    final expected = threadModel(threadId) ?? model;
     final result = await request('thread/resume', <String, dynamic>{
       'excludeTurns': true,
       'threadId': threadId,
+      if (expected != null) 'model': expected,
       if (provider != null) 'modelProvider': provider,
     });
     if (provider != null && result['modelProvider'] != provider) {
       throw const CodexRpcException('Провайдер изменился. Отправка отключена.');
     }
+    _confirmModel(threadId, result, expected);
   }
 
   /// Поток целиком, включая ходы (для экрана истории).
@@ -954,10 +971,11 @@ class CodexClient {
   Future<String?> startTurn(
       String threadId, String text, String clientMessageId,
       {List<Capability> choices = const [], String? imageUrl, String? model}) async {
+    final selected = model ?? threadModel(threadId);
     final res = await request('turn/start', <String, dynamic>{
       'threadId': threadId,
       'clientUserMessageId': clientMessageId,
-      if (model != null) 'model': model,
+      if (selected != null) 'model': selected,
       'approvalPolicy': 'on-request',
       'approvalsReviewer': 'user',
       'input': <Map<String, dynamic>>[
@@ -968,6 +986,7 @@ class CodexClient {
             {'type': 'skill', 'name': choice.name, 'path': choice.path},
       ],
     });
+    if (model != null) _threadModels[threadId] = model;
     final turn = res['turn'];
     return turn is Map ? turn['id']?.toString() : null;
   }
