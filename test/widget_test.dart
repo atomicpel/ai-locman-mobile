@@ -18,6 +18,8 @@ class FakeClient extends CodexClient {
   Map<String, dynamic>? lastStart;
   bool loop = false;
   String? resumeFailure;
+  int historySize = 0;
+  String? resumedModel;
   Map<String, dynamic>? lastFork;
   bool failStart = false;
   bool failTurns = false;
@@ -83,15 +85,22 @@ class FakeClient extends CodexClient {
       return {'thread': {'id': params['threadId'], 'turns': [
         {'id': 'turn', 'status': 'completed', 'items': [
           {'type': 'agentMessage', 'id': 'item', 'text': 'История доступна'},
+          for (var index = 0; index < historySize; index++)
+            {'type': 'userMessage', 'id': 'msg-$index', 'content': [
+              {'type': 'text', 'text': 'Сообщение $index'},
+            ]},
         ]},
       ]}};
     }
     if (method == 'thread/resume' && resumeFailure != null) {
       throw CodexRpcException(resumeFailure!);
     }
+    if (method == 'thread/resume') {
+      return {'model': resumedModel ?? params['model']};
+    }
     if (method == 'thread/fork') {
       lastFork = params;
-      return {'modelProvider': params['modelProvider'], 'thread': {'id': 'copy'}};
+      return {'model': params['model'], 'modelProvider': params['modelProvider'], 'thread': {'id': 'copy'}};
     }
     if (method == 'fs/readFile') {
       if (failLoad && params['path'] == '/proc/loadavg') {
@@ -119,6 +128,7 @@ class FakeClient extends CodexClient {
       if (failStart) throw const CodexRpcException('Не удалось создать чат');
       return {
         'thread': {'id': 'new'},
+        'model': params['model'],
         'modelProvider': params['modelProvider'],
       };
     }
@@ -512,6 +522,43 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Скачать APK'), findsOneWidget);
     expect(find.textContaining('**['), findsNothing);
+  });
+
+  test('модель закреплена за чатом, подмена при восстановлении отклоняется', () async {
+    final client = FakeClient();
+    await client.resumeThread('one', model: 'chosen');
+    await client.startTurn('one', 'Текст', 'msg');
+    expect(client.lastTurn?['model'], 'chosen');
+    expect(client.threadModel('two'), isNull);
+    client.resumedModel = 'other';
+    await expectLater(client.resumeThread('one'), throwsA(isA<CodexRpcException>()));
+    expect(client.threadModel('one'), 'chosen');
+  });
+
+  testWidgets('переподключение сохраняет место чтения и следует за концом', (tester) async {
+    final client = await openChat(tester, resume: true);
+    final keeper = tester.widget<ChatPage>(find.byType(ChatPage)).keeper;
+    await tester.pumpAndSettle();
+    client.historySize = 35;
+    await keeper.connect('ws://x', 't');
+    await tester.pumpAndSettle();
+    final list = find.byType(ListView);
+    final position = tester.widget<ListView>(list).controller!.position;
+    expect(position.extentAfter, lessThan(1));
+    await tester.drag(list, const Offset(0, 750));
+    await tester.pumpAndSettle();
+    final offset = position.pixels;
+    expect(position.extentAfter, greaterThan(24));
+    client.historySize++;
+    await keeper.connect('ws://x', 't');
+    await tester.pumpAndSettle();
+    expect(position.pixels, closeTo(offset, 1));
+    await tester.tap(find.byTooltip('К последнему сообщению'));
+    await tester.pumpAndSettle();
+    client.historySize++;
+    await keeper.connect('ws://x', 't');
+    await tester.pumpAndSettle();
+    expect(position.extentAfter, lessThan(1));
   });
 
   testWidgets('кнопка возвращает к последнему сообщению и исчезает', (tester) async {

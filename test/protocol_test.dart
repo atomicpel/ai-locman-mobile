@@ -2,6 +2,25 @@ import 'package:ai_locman_mobile/codex_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('авторазрешения ограничены чатом и соединением, вопросы остаются ручными', () async {
+    final client = CodexClient();
+    void ask(int id, String thread, [String method = 'item/commandExecution/requestApproval']) {
+      client.handleMessage(encodeRequest(id, method, {'threadId': thread}));
+    }
+    ask(1, 'first');
+    client.answerApproval(client.pendingApprovals.single, ApprovalDecision.accept, automatic: true);
+    ask(2, 'first');
+    ask(3, 'second');
+    ask(4, 'first', 'item/tool/requestUserInput');
+    ask(5, 'first', 'item/fileChange/requestApproval');
+    ask(6, 'first', 'mcpServer/elicitation/request');
+    expect(client.pendingApprovals.map((request) => request.id), [3, 4, 6]);
+    await client.close();
+    expect(client.automaticFor('first'), isFalse);
+    ask(7, 'first');
+    expect(client.pendingApprovals.single.id, 7);
+  });
+
   test('classify response/notification/serverRequest', () {
     expect(
       classifyMessage(<String, dynamic>{'id': 1, 'result': <String, dynamic>{}}),

@@ -3,7 +3,8 @@ part of 'main.dart';
 class _ApprovalAnswer {
   final ApprovalDecision decision;
   final Map<String, String> answers;
-  const _ApprovalAnswer(this.decision, [this.answers = const {}]);
+  final bool automatic;
+  const _ApprovalAnswer(this.decision, [this.answers = const {}, this.automatic = false]);
 }
 
 /// Нижняя панель: подтверждение действия или вопрос от Codex.
@@ -208,6 +209,13 @@ class _ApprovalSheetState extends State<ApprovalSheet> {
                     : null,
                 child: const Text('Разрешить до конца сессии',
                     style: TextStyle(color: _ink)),
+              ),
+            if (req.canAutomate)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.bolt),
+                onPressed: _armed ? () => _close(const _ApprovalAnswer(
+                    ApprovalDecision.accept, {}, true)) : null,
+                label: const Text('Разрешать автоматически в этом чате до отключения: команды, файлы и права'),
               ),
           ],
           ),

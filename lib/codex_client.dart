@@ -581,6 +581,14 @@ class CodexClient {
   int _nextId = 0;
   final _pending = <Object, Completer<Map<String, dynamic>>>{};
   final _approvals = <Object, ApprovalRequest>{};
+  String? _automaticThread;
+
+  bool automaticFor(String threadId) => _automaticThread == threadId;
+
+  void stopAutomatic() {
+    _automaticThread = null;
+    _approvalsChanged.add(null);
+  }
   final _fileChanges = <String, dynamic>{};
   final _notif = StreamController<Map<String, dynamic>>.broadcast();
   final _approvalsChanged = StreamController<void>.broadcast();
@@ -632,7 +640,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.15',
+            'version': '2.0.0-dev.16',
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },
@@ -719,10 +727,15 @@ class CodexClient {
       return;
     }
     _approvals[id] = req;
+    if (req.canAutomate && req.threadId == _automaticThread) {
+      answerApproval(req, ApprovalDecision.accept);
+      return;
+    }
     _approvalsChanged.add(null);
   }
 
   void _reset() {
+    if (_automaticThread != null) stopAutomatic();
     _ws = null;
     final pending = _pending.values.toList();
     _pending.clear();
@@ -777,9 +790,18 @@ class CodexClient {
     ApprovalRequest req,
     ApprovalDecision decision, {
     Map<String, String> answers = const <String, String>{},
+    bool automatic = false,
   }) {
     // Запрос уже решён в другом месте или относится к старому соединению.
     if (!identical(_approvals[req.id], req)) return;
+    if (automatic && decision == ApprovalDecision.accept && req.canAutomate) {
+      _automaticThread = req.threadId;
+      for (final pending in pendingApprovals) {
+        if (pending != req && pending.threadId == _automaticThread && pending.canAutomate) {
+          answerApproval(pending, ApprovalDecision.accept);
+        }
+      }
+    }
     _approvals.remove(req.id);
     send(<String, dynamic>{
       'id': req.id,

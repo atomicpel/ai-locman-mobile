@@ -233,6 +233,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
         _client.answerApproval(
           req,
           answer?.decision ?? ApprovalDecision.decline,
+          automatic: answer?.automatic ?? false,
           answers: answer?.answers ?? const <String, String>{},
         );
       }
@@ -632,6 +633,7 @@ class _ChatPageState extends State<ChatPage> {
       final thread = await widget.client.readThread(threadId);
       if (!current()) return;
       final recorded = thread['modelProvider'];
+      final followLatest = !_scroll.hasClients || _scroll.position.extentAfter < 24;
       setState(() {
         final saved = thread['model'];
         if (saved is String && saved.trim().isNotEmpty) _lastModel ??= saved;
@@ -641,7 +643,7 @@ class _ChatPageState extends State<ChatPage> {
         _historyLoaded = true;
         if (recorded is String && recorded.isNotEmpty) _provider ??= recorded;
       });
-      _scrollDown();
+      if (followLatest) _scrollDown();
       if (recorded is String && recorded != _provider) {
         throw const CodexRpcException('Провайдер истории изменился');
       }
@@ -882,7 +884,7 @@ class _ChatPageState extends State<ChatPage> {
     _scrollDown();
     try {
       final turnId = await widget.client.startTurn(thread, message, clientId,
-          choices: choices, model: model, imageUrl: image == null ? null
+          choices: choices, model: model ?? _lastModel, imageUrl: image == null ? null
               : 'data:${image.mime};base64,${base64Encode(image.bytes)}');
       if (mounted && identical(log, _log)) {
         setState(() {
@@ -1144,7 +1146,7 @@ class _ChatPageState extends State<ChatPage> {
     final thread = _threadId;
     final generation = _generation;
     final choice = await _chatSheet<String>((_) => TurnModelPicker(
-      client: widget.client, provider: _provider, selected: _pendingModel,
+      client: widget.client, provider: _provider, selected: _pendingModel ?? _lastModel,
     ));
     if (!mounted || choice == null || thread != _threadId || generation != _generation) return;
     setState(() => _pendingModel = choice.isEmpty ? null : choice);
@@ -1544,6 +1546,14 @@ class _ChatPageState extends State<ChatPage> {
         child: Column(
         children: [
           ConnectionBanner(widget.keeper),
+          StreamBuilder<void>(
+            stream: widget.client.approvalsChanged,
+            builder: (context, snapshot) => widget.client.automaticFor(_threadId)
+                ? TextButton.icon(onPressed: widget.client.stopAutomatic,
+                    icon: const Icon(Icons.bolt),
+                    label: const Text('Авторазрешения включены · Отключить'))
+                : const SizedBox.shrink(),
+          ),
           if ((_ready || _historyLoaded) &&
               MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom >= 300)
             _limitIndicator(),

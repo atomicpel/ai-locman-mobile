@@ -53,6 +53,10 @@ class ApprovalRequest {
     return properties == null || (properties is Map && properties.isEmpty);
   }
 
+  bool get canAutomate => allowsSession && (threadId?.trim().isNotEmpty ?? false) &&
+      (params['availableDecisions'] == null ||
+          (params['availableDecisions'] is List && params['availableDecisions'].contains('accept')));
+
   bool get allowsSession =>
       kind == ApprovalKind.command ||
       kind == ApprovalKind.fileChange ||
