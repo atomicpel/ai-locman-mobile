@@ -48,7 +48,7 @@ void main() {
 
   setUp(() async {
     server = await FakeServer.start();
-    client = CodexClient();
+    client = CodexClient(appVersion: '2.1.0-test');
     keeper = ConnectionKeeper(client,
         delays: const [Duration(milliseconds: 20)]);
     await keeper.connect(server.url, 'token');
@@ -60,6 +60,12 @@ void main() {
     await server.http.close(force: true);
   });
 
+
+  test('при подключении сервер получает версию приложения', () {
+    final initialize = server.received.singleWhere(
+        (message) => message['method'] == 'initialize');
+    expect(initialize['params']['clientInfo']['version'], '2.1.0-test');
+  });
 
   test('отмена до открытия сокета не оставляет соединение', () async {
     final pending = client.connect(server.url, 'token');

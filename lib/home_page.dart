@@ -5,6 +5,7 @@ class HomePage extends StatefulWidget {
   final ConnectionKeeper keeper;
   final String cwd;
   final String serverUrl;
+  final String buildNumber;
   final VoidCallback onDisconnect;
   final Future<XFile?> Function() pickImage;
   const HomePage({
@@ -13,6 +14,7 @@ class HomePage extends StatefulWidget {
     required this.keeper,
     required this.cwd,
     required this.serverUrl,
+    this.buildNumber = '',
     required this.onDisconnect,
     this.pickImage = _gallery,
   });
@@ -537,6 +539,35 @@ class _HomePageState extends State<HomePage> {
     )),
   ]);
 
+  void _about() {
+    final version = widget.client.appVersion == 'unknown'
+        ? 'Версия не определена'
+        : widget.client.appVersion;
+    final build = widget.buildNumber.isEmpty ? '' : 'Сборка ${widget.buildNumber}';
+    final details = ['AI Лоцман', version, if (build.isNotEmpty) build].join('\n');
+    showAboutDialog(
+      context: context,
+      applicationName: 'AI Лоцман',
+      applicationVersion: version,
+      children: [
+        if (build.isNotEmpty) Text(build),
+        TextButton.icon(
+          icon: const Icon(Icons.copy_outlined),
+          label: const Text('Копировать версию'),
+          onPressed: () async {
+            var result = 'Версия скопирована';
+            try {
+              await Clipboard.setData(ClipboardData(text: details));
+            } on Exception {
+              result = 'Не удалось скопировать версию';
+            }
+            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
+          },
+        ),
+      ],
+    );
+  }
+
   Widget _section() {
     switch (_tab) {
       case 1:
@@ -568,8 +599,7 @@ class _HomePageState extends State<HomePage> {
         return ListView(children: [
           ListTile(leading: const Icon(Icons.info_outline),
             title: const Text('О приложении'),
-            onTap: () => showAboutDialog(context: context,
-                applicationName: 'AI Лоцман', applicationVersion: '2.0.0-dev.16')),
+            onTap: _about),
           ListTile(leading: const Icon(Icons.logout),
             title: const Text('Отключиться'), onTap: widget.onDisconnect),
         ]);

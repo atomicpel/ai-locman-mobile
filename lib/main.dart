@@ -9,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:markdown/markdown.dart' as md;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -44,13 +45,24 @@ const _danger = Color(0xFFC0392B);
 
 const _headingFont = 'sans-serif';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const AiLocmanApp());
+  var appVersion = 'unknown';
+  var buildNumber = '';
+  try {
+    final package = await PackageInfo.fromPlatform();
+    if (package.version.isNotEmpty) appVersion = package.version;
+    buildNumber = package.buildNumber;
+  } on Exception catch (error) {
+    debugPrint('Не удалось прочитать версию приложения: $error');
+  }
+  runApp(AiLocmanApp(appVersion: appVersion, buildNumber: buildNumber));
 }
 
 class AiLocmanApp extends StatelessWidget {
-  const AiLocmanApp({super.key});
+  final String appVersion;
+  final String buildNumber;
+  const AiLocmanApp({super.key, required this.appVersion, this.buildNumber = ''});
 
   @override
   Widget build(BuildContext context) {
@@ -84,7 +96,7 @@ class AiLocmanApp extends StatelessWidget {
         ),
         dividerColor: _line,
       ),
-      home: const RootPage(),
+      home: RootPage(appVersion: appVersion, buildNumber: buildNumber),
     );
   }
 }
@@ -179,14 +191,16 @@ class ConnectionBanner extends StatelessWidget {
 
 /// Корень: экран подключения или домашний экран чатов. Клиент один.
 class RootPage extends StatefulWidget {
-  const RootPage({super.key});
+  final String appVersion;
+  final String buildNumber;
+  const RootPage({super.key, required this.appVersion, required this.buildNumber});
 
   @override
   State createState() => _RootPageState();
 }
 
 class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
-  final _client = CodexClient();
+  late final _client = CodexClient(appVersion: widget.appVersion);
   late final _keeper = ConnectionKeeper(_client);
   late final StreamSubscription<void> _approvalSub;
   bool _showingApproval = false;
@@ -320,6 +334,7 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     if (_keeper.status != LinkStatus.offline) {
       return HomePage(
+        buildNumber: widget.buildNumber,
         client: _client,
         keeper: _keeper,
         cwd: _cwdCtrl.text.trim().isEmpty ? _defaultCwd : _cwdCtrl.text.trim(),

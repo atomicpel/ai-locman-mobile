@@ -564,6 +564,10 @@ bool isUsableBakedIp(String value) {
 
 /// Минимальный клиент протокола Codex app-server поверх WebSocket.
 class CodexClient {
+  CodexClient({this.appVersion = 'unknown'});
+
+  final String appVersion;
+
   final _threadModels = <String, String>{};
 
   String? threadModel(String threadId) => _threadModels[threadId];
@@ -640,7 +644,7 @@ class CodexClient {
           'clientInfo': <String, dynamic>{
             'name': 'ai-locman-mobile',
             'title': 'AI Лоцман',
-            'version': '2.0.0-dev.16',
+            'version': appVersion,
           },
           'capabilities': <String, dynamic>{'experimentalApi': true},
         },

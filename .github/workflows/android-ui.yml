@@ -11,6 +11,7 @@ on:
       - test/**
       - integration_test/**
       - test_driver/**
+      - tools/CheckScreenshots.java
 
 permissions:
   contents: read
@@ -54,10 +55,7 @@ jobs:
           disable-animations: true
           script: flutter drive -d emulator-5554 --driver=test_driver/screenshots.dart --target=integration_test/chat_test.dart
       - name: Check screenshots
-        run: |
-          for screen in 01-chat 02-limit 03-draft; do
-            file "report/screenshots/$screen.png" | grep -F 'PNG image data'
-          done
+        run: java tools/CheckScreenshots.java report/screenshots
       - uses: actions/upload-artifact@v4
         if: always()
         with:

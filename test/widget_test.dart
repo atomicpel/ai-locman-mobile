@@ -11,6 +11,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeClient extends CodexClient {
+  FakeClient({super.appVersion});
+
   int cpuReads = 0;
   bool failLoad = false;
   bool failAgents = false;
@@ -864,7 +866,7 @@ void main() {
   testWidgets('русские действия редактирования при английском языке устройства', (tester) async {
     tester.binding.platformDispatcher.localeTestValue = const Locale('en', 'US');
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
-    await tester.pumpWidget(const AiLocmanApp());
+    await tester.pumpWidget(const AiLocmanApp(appVersion: '2.1.0-test'));
     await tester.pumpAndSettle();
     final context = tester.element(find.byType(TextField).first);
     final labels = MaterialLocalizations.of(context);
@@ -878,7 +880,7 @@ void main() {
 
   testWidgets('стартует с экрана подключения', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    await tester.pumpWidget(const AiLocmanApp());
+    await tester.pumpWidget(const AiLocmanApp(appVersion: '2.1.0-test'));
     await tester.pumpAndSettle();
     expect(find.text('Подключиться'), findsOneWidget);
   });

@@ -1,12 +1,48 @@
+import 'package:ai_locman_mobile/connection_keeper.dart';
+import 'package:ai_locman_mobile/main.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../test/widget_test.dart' show openChat;
+import '../test/widget_test.dart' show FakeClient, openChat;
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('В настройках видна версия Android-пакета', (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final package = await PackageInfo.fromPlatform();
+    expect(package.version, isNotEmpty);
+    expect(package.buildNumber, isNotEmpty);
+    final client = FakeClient(appVersion: package.version)..customProvider = true;
+    final keeper = ConnectionKeeper(client);
+    await keeper.connect('ws://x', 't');
+    addTearDown(keeper.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: HomePage(
+        buildNumber: package.buildNumber,
+        client: client,
+        keeper: keeper,
+        cwd: '/root',
+        serverUrl: 'ws://x',
+        onDisconnect: () {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ещё'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('О приложении'));
+    await tester.pumpAndSettle();
+    expect(find.text(package.version), findsOneWidget);
+    expect(find.text('Сборка ${package.buildNumber}'), findsOneWidget);
+    await tester.tap(find.text('Копировать версию'));
+    await tester.pumpAndSettle();
+    final copied = await Clipboard.getData(Clipboard.kTextPlain);
+    expect(copied?.text, 'AI Лоцман\n${package.version}\nСборка ${package.buildNumber}');
+  });
 
   testWidgets('Лимит → выжимка в черновике без отправки', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
